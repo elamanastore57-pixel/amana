@@ -3,14 +3,25 @@ import { FloatingContactButtons } from './components/FloatingContactButtons';
 import { Header, type ActiveView, type ThemeMode } from './components/Header';
 import { StorefrontView } from './components/StorefrontView';
 import { ADMIN_EMAIL } from './firebase';
-import { subscribeCategories, subscribeProducts } from './services/firestoreStore';
+import {
+  subscribeCategories,
+  subscribeContacts,
+  subscribeProducts,
+  subscribePublicSettings,
+} from './services/firestoreStore';
 import type {
   CartItem,
   CategoryItem,
   Product,
   ProductCategory,
+  StoreContact,
 } from './types';
-import { getCategoryName, isProductOutOfStock } from './utils/format';
+import {
+  DEFAULT_STORE_CONTACTS,
+  getCategoryName,
+  getPrimarySalesContact,
+  isProductOutOfStock,
+} from './utils/format';
 
 const AdminDashboard = lazy(() =>
   import('./components/AdminDashboard').then((m) => ({ default: m.AdminDashboard }))
@@ -29,12 +40,116 @@ interface AuthUserSummary {
   emailVerified: boolean;
 }
 
+const DEFAULT_SEO_TITLE =
+  'الأمانة للأدوات الكهربائية والإضاءة الحديثة | تسوق أونلاين في مصر';
+const DEFAULT_SEO_DESCRIPTION =
+  'متجر الأمانة للأدوات الكهربائية والإضاءة الحديثة في مصر: لمبات ليد، سبوت لايت، ثريات، مفاتيح وأفياش، كابلات وشنيور لاسلكي بضمان وتوصيل لجميع المحافظات.';
+const DEFAULT_OG_IMAGE_PATH = '/src/assets/images/hero_lighting_showroom_1796402374811.jpg';
+
+function setMetaContent(selector: string, attrName: 'name' | 'property', attrVal: string, content: string): void {
+  let el = document.querySelector<HTMLMetaElement>(selector);
+  if (!el) {
+    el = document.createElement('meta');
+    el.setAttribute(attrName, attrVal);
+    document.head.appendChild(el);
+  }
+  el.content = content;
+}
+
+function resolveSchemaImageUrl(imageUrl: string, origin: string): string {
+  if (!imageUrl || imageUrl.startsWith('data:')) {
+    return `${origin}/favicon.svg`;
+  }
+  if (imageUrl.startsWith('http://') || imageUrl.startsWith('https://')) {
+    return imageUrl;
+  }
+  if (imageUrl.startsWith('/')) {
+    return `${origin}${imageUrl}`;
+  }
+  return `${origin}/favicon.svg`;
+}
+
+function buildProductSchema(
+  p: Product,
+  categories: CategoryItem[],
+  origin: string
+): Record<string, unknown> {
+  const productUrl = `${origin}/?product=${encodeURIComponent(p.id)}`;
+  return {
+    '@type': 'Product',
+    name: p.name,
+    sku: p.sku,
+    category: getCategoryName(categories, p.category),
+    description: p.description || p.specs || `${p.name} من الأمانة للأدوات الكهربائية والإضاءة الحديثة`,
+    image: resolveSchemaImageUrl(p.imageUrl, origin),
+    url: productUrl,
+    brand: {
+      '@type': 'Brand',
+      name: 'الأمانة للأدوات الكهربائية والإضاءة الحديثة',
+    },
+    offers: {
+      '@type': 'Offer',
+      price: p.price,
+      priceCurrency: 'EGP',
+      itemCondition: 'https://schema.org/NewCondition',
+      availability: isProductOutOfStock(p)
+        ? 'https://schema.org/OutOfStock'
+        : 'https://schema.org/InStock',
+      url: productUrl,
+      seller: {
+        '@type': 'Organization',
+        name: 'الأمانة للأدوات الكهربائية والإضاءة الحديثة',
+      },
+      shippingDetails: {
+        '@type': 'OfferShippingDetails',
+        shippingRate: {
+          '@type': 'MonetaryAmount',
+          value: 60,
+          currency: 'EGP',
+        },
+        shippingDestination: {
+          '@type': 'DefinedRegion',
+          addressCountry: 'EG',
+        },
+      },
+      hasMerchantReturnPolicy: {
+        '@type': 'MerchantReturnPolicy',
+        applicableCountry: 'EG',
+        returnPolicyCategory: 'https://schema.org/MerchantReturnFiniteReturnWindow',
+        merchantReturnDays: 14,
+      },
+    },
+  };
+}
+
+function readUrlState(): {
+  category: ProductCategory | 'all';
+  productId: string | null;
+  query: string;
+} {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    return {
+      category: (params.get('category') || 'all').trim() || 'all',
+      productId: params.get('product')?.trim() || null,
+      query: params.get('q') || '',
+    };
+  } catch {
+    return { category: 'all', productId: null, query: '' };
+  }
+}
+
 export default function App() {
+  const initialUrl = readUrlState();
   const [products, setProducts] = useState<Product[]>([]);
   const [categories, setCategories] = useState<CategoryItem[]>([]);
+  const [firestoreContacts, setFirestoreContacts] = useState<StoreContact[]>([]);
+  const [contactsInitialized, setContactsInitialized] = useState(false);
   const [loading, setLoading] = useState(true);
   const [activeView, setActiveView] = useState<ActiveView>('store');
-  const [activeCategory, setActiveCategory] = useState<ProductCategory | 'all'>('all');
+  const [activeCategory, setActiveCategory] = useState<ProductCategory | 'all'>(initialUrl.category);
+  const [searchQuery, setSearchQuery] = useState(initialUrl.query);
+  const [pendingProductId, setPendingProductId] = useState<string | null>(initialUrl.productId);
 
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
   const [cart, setCart] = useState<CartItem[]>([]);
@@ -120,6 +235,11 @@ export default function App() {
         setProducts(nextProducts);
         productsLoaded = true;
         finishLoading();
+        setSelectedProduct((prevSelected) =>
+          prevSelected
+            ? nextProducts.find((p) => p.id === prevSelected.id) ?? null
+            : prevSelected
+        );
         setCart((prev) =>
           prev
             .map((item) => {
@@ -139,11 +259,93 @@ export default function App() {
       }
     );
 
+    const unsubContacts = subscribeContacts(
+      (nextContacts) => {
+        setFirestoreContacts(nextContacts);
+      },
+      () => {
+        // Keep fallback defaults until Firestore rules/connection are available
+      }
+    );
+
+    const unsubSettings = subscribePublicSettings(
+      (settings) => {
+        setContactsInitialized(settings.contactsInitialized);
+      },
+      () => {
+        // Ignore until /settings/public rule is published
+      }
+    );
+
     return () => {
       unsubCategories();
       unsubProducts();
+      unsubContacts();
+      unsubSettings();
     };
   }, []);
+
+  // Resolve deep-linked ?product=<id> once products load & keep popstate synced
+  useEffect(() => {
+    if (!pendingProductId || products.length === 0) return;
+    const match = products.find((p) => p.id === pendingProductId);
+    if (match) {
+      setSelectedProduct(match);
+    }
+    setPendingProductId(null);
+  }, [pendingProductId, products]);
+
+  useEffect(() => {
+    const onPopState = () => {
+      const next = readUrlState();
+      setActiveCategory(next.category);
+      setSearchQuery(next.query);
+      if (next.productId) {
+        const match = products.find((p) => p.id === next.productId) ?? null;
+        setSelectedProduct(match);
+        if (!match) setPendingProductId(next.productId);
+      } else {
+        setSelectedProduct(null);
+        setPendingProductId(null);
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [products]);
+
+  const syncUrlParams = (
+    next: { category?: ProductCategory | 'all'; productId?: string | null; query?: string },
+    push = false
+  ) => {
+    if (activeView === 'admin') return;
+    try {
+      const url = new URL(window.location.href);
+      const cat = next.category !== undefined ? next.category : activeCategory;
+      const prod = next.productId !== undefined ? next.productId : selectedProduct?.id ?? null;
+      const q = next.query !== undefined ? next.query : searchQuery;
+
+      if (cat && cat !== 'all') url.searchParams.set('category', cat);
+      else url.searchParams.delete('category');
+
+      if (prod) url.searchParams.set('product', prod);
+      else url.searchParams.delete('product');
+
+      if (q.trim()) url.searchParams.set('q', q.trim());
+      else url.searchParams.delete('q');
+
+      const nextRelative = `${url.pathname}${url.search}${url.hash}`;
+      const currentRelative = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+      if (nextRelative !== currentRelative) {
+        if (push) {
+          window.history.pushState(null, '', nextRelative);
+        } else {
+          window.history.replaceState(null, '', nextRelative);
+        }
+      }
+    } catch {
+      // ignore URL errors
+    }
+  };
 
   useEffect(() => {
     if (!toastMessage) return;
@@ -151,9 +353,35 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [toastMessage]);
 
-  // Dynamic SEO canonical URL + live Catalog JSON-LD structured data (GEO/SEO)
+  // Dynamic SEO title, description, OpenGraph, canonical URL + live Catalog/Product JSON-LD (GEO/SEO)
   useEffect(() => {
-    const canonicalUrl = `${window.location.origin}${window.location.pathname}`;
+    const origin = window.location.origin;
+    const activeCatName =
+      activeCategory !== 'all' ? getCategoryName(categories, activeCategory) : '';
+
+    let canonicalUrl = `${origin}/`;
+    let pageTitle = DEFAULT_SEO_TITLE;
+    let pageDescription = DEFAULT_SEO_DESCRIPTION;
+    let pageImage = `${origin}${DEFAULT_OG_IMAGE_PATH}`;
+
+    if (selectedProduct) {
+      const catName = getCategoryName(categories, selectedProduct.category);
+      canonicalUrl = `${origin}/?product=${encodeURIComponent(selectedProduct.id)}`;
+      pageTitle = `${selectedProduct.name} — ${catName} | الأمانة للأدوات الكهربائية`;
+      pageDescription = `${
+        selectedProduct.description || selectedProduct.specs || selectedProduct.name
+      } — السعر ${selectedProduct.price} ج.م (${
+        selectedProduct.warranty || 'ضمان معتمد'
+      }) مع الشحن لجميع محافظات مصر.`;
+      pageImage = resolveSchemaImageUrl(selectedProduct.imageUrl, origin);
+    } else if (activeCategory !== 'all' && activeCatName) {
+      canonicalUrl = `${origin}/?category=${encodeURIComponent(activeCategory)}`;
+      pageTitle = `${activeCatName} | الأمانة للأدوات الكهربائية والإضاءة الحديثة`;
+      pageDescription = `تسوق أحدث منتجات قسم ${activeCatName} من الأمانة للأدوات الكهربائية والإضاءة الحديثة في مصر بضمان معتمد وتوصيل لجميع المحافظات.`;
+    }
+
+    document.title = pageTitle;
+
     let canonicalLink = document.querySelector<HTMLLinkElement>('link[rel="canonical"]');
     if (!canonicalLink) {
       canonicalLink = document.createElement('link');
@@ -162,13 +390,14 @@ export default function App() {
     }
     canonicalLink.href = canonicalUrl;
 
-    let ogUrl = document.querySelector<HTMLMetaElement>('meta[property="og:url"]');
-    if (!ogUrl) {
-      ogUrl = document.createElement('meta');
-      ogUrl.setAttribute('property', 'og:url');
-      document.head.appendChild(ogUrl);
-    }
-    ogUrl.content = canonicalUrl;
+    setMetaContent('meta[name="description"]', 'name', 'description', pageDescription);
+    setMetaContent('meta[property="og:url"]', 'property', 'og:url', canonicalUrl);
+    setMetaContent('meta[property="og:title"]', 'property', 'og:title', pageTitle);
+    setMetaContent('meta[property="og:description"]', 'property', 'og:description', pageDescription);
+    setMetaContent('meta[property="og:image"]', 'property', 'og:image', pageImage);
+    setMetaContent('meta[name="twitter:title"]', 'name', 'twitter:title', pageTitle);
+    setMetaContent('meta[name="twitter:description"]', 'name', 'twitter:description', pageDescription);
+    setMetaContent('meta[name="twitter:image"]', 'name', 'twitter:image', pageImage);
 
     const ldId = 'dynamic-catalog-jsonld';
     let script = document.getElementById(ldId) as HTMLScriptElement | null;
@@ -178,37 +407,67 @@ export default function App() {
       script.type = 'application/ld+json';
       document.head.appendChild(script);
     }
-    const itemList = {
-      '@context': 'https://schema.org',
-      '@type': 'ItemList',
-      name: 'كتالوج الأمانة للأدوات الكهربائية والإضاءة الحديثة',
-      numberOfItems: products.length,
-      itemListElement: products.map((p, index) => ({
+
+    const breadcrumbItems: Record<string, unknown>[] = [
+      {
         '@type': 'ListItem',
-        position: index + 1,
-        item: {
-          '@type': 'Product',
-          name: p.name,
-          sku: p.sku,
-          category: getCategoryName(categories, p.category),
-          description: p.description || p.specs || p.name,
-          image: p.imageUrl.startsWith('http')
-            ? p.imageUrl
-            : `${window.location.origin}${p.imageUrl}`,
-          offers: {
-            '@type': 'Offer',
-            price: p.price,
-            priceCurrency: 'EGP',
-            availability: isProductOutOfStock(p)
-              ? 'https://schema.org/OutOfStock'
-              : 'https://schema.org/InStock',
-            url: canonicalUrl,
-          },
-        },
-      })),
-    };
-    script.textContent = JSON.stringify(itemList);
-  }, [products, categories]);
+        position: 1,
+        name: 'الرئيسية',
+        item: `${origin}/`,
+      },
+    ];
+    if (selectedProduct) {
+      const prodCatName = getCategoryName(categories, selectedProduct.category);
+      breadcrumbItems.push({
+        '@type': 'ListItem',
+        position: 2,
+        name: prodCatName,
+        item: `${origin}/?category=${encodeURIComponent(selectedProduct.category)}`,
+      });
+      breadcrumbItems.push({
+        '@type': 'ListItem',
+        position: 3,
+        name: selectedProduct.name,
+        item: `${origin}/?product=${encodeURIComponent(selectedProduct.id)}`,
+      });
+    } else if (activeCategory !== 'all' && activeCatName) {
+      breadcrumbItems.push({
+        '@type': 'ListItem',
+        position: 2,
+        name: activeCatName,
+        item: `${origin}/?category=${encodeURIComponent(activeCategory)}`,
+      });
+    }
+
+    const graph: Record<string, unknown>[] = [
+      {
+        '@type': 'BreadcrumbList',
+        itemListElement: breadcrumbItems,
+      },
+      {
+        '@type': 'ItemList',
+        name:
+          activeCategory !== 'all' && activeCatName
+            ? `كتالوج ${activeCatName} — الأمانة للأدوات الكهربائية والإضاءة الحديثة`
+            : 'كتالوج الأمانة للأدوات الكهربائية والإضاءة الحديثة',
+        numberOfItems: products.length,
+        itemListElement: products.slice(0, 100).map((p, index) => ({
+          '@type': 'ListItem',
+          position: index + 1,
+          item: buildProductSchema(p, categories, origin),
+        })),
+      },
+    ];
+
+    if (selectedProduct) {
+      graph.unshift(buildProductSchema(selectedProduct, categories, origin));
+    }
+
+    script.textContent = JSON.stringify({
+      '@context': 'https://schema.org',
+      '@graph': graph,
+    });
+  }, [products, categories, selectedProduct, activeCategory]);
 
   const showToast = (msg: string) => setToastMessage(msg);
 
@@ -242,6 +501,8 @@ export default function App() {
     }
     setActiveView('store');
     setActiveCategory(cat);
+    setSelectedProduct(null);
+    syncUrlParams({ category: cat, productId: null }, true);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -289,6 +550,11 @@ export default function App() {
   };
 
   const cartCount = cart.reduce((sum, item) => sum + item.quantity, 0);
+  const effectiveContacts =
+    contactsInitialized || firestoreContacts.length > 0
+      ? firestoreContacts
+      : DEFAULT_STORE_CONTACTS;
+  const primaryContact = getPrimarySalesContact(effectiveContacts);
 
   return (
     <div className="min-h-screen bg-[#EEF4FC] dark:bg-[#081831] text-[#0F172A] dark:text-[#F8FAFC] flex flex-col transition-colors">
@@ -308,16 +574,26 @@ export default function App() {
           <StorefrontView
             products={products}
             categories={categories}
+            contacts={effectiveContacts}
             loading={loading}
             activeCategory={activeCategory}
+            searchQuery={searchQuery}
+            onSearchChange={(q) => {
+              setSearchQuery(q);
+              syncUrlParams({ query: q }, false);
+            }}
             onCategoryChange={(cat) => {
               setActiveCategory(cat);
+              syncUrlParams({ category: cat, productId: null }, true);
               const el = document.getElementById('catalog');
               if (el && cat !== 'all') {
                 el.scrollIntoView({ behavior: 'smooth' });
               }
             }}
-            onSelectProduct={(p) => setSelectedProduct(p)}
+            onSelectProduct={(p) => {
+              setSelectedProduct(p);
+              syncUrlParams({ productId: p.id }, true);
+            }}
             onAddToCart={(p) => handleAddToCart(p, 1)}
             onOpenAdmin={openAdminRequireLogin}
           />
@@ -332,6 +608,9 @@ export default function App() {
             <AdminDashboard
               products={products}
               categories={categories}
+              contacts={effectiveContacts}
+              rawFirestoreContacts={firestoreContacts}
+              contactsInitialized={contactsInitialized}
               authReady={authReady}
               isAdminAuthenticated={isAdminAuthenticated}
               adminEmail={currentUser?.email ?? null}
@@ -348,10 +627,14 @@ export default function App() {
             key={selectedProduct.id}
             product={selectedProduct}
             categories={categories}
+            primaryContact={primaryContact}
             inCartQty={
               cart.find((item) => item.productId === selectedProduct.id)?.quantity ?? 0
             }
-            onClose={() => setSelectedProduct(null)}
+            onClose={() => {
+              setSelectedProduct(null);
+              syncUrlParams({ productId: null }, true);
+            }}
             onAddToCart={handleAddToCart}
           />
         </Suspense>
@@ -364,6 +647,7 @@ export default function App() {
             open={cartOpen}
             items={cart}
             products={products}
+            primaryContact={primaryContact}
             onClose={() => setCartOpen(false)}
             onUpdateQty={handleUpdateCartQty}
             onRemoveItem={handleRemoveCartItem}
@@ -373,7 +657,7 @@ export default function App() {
       )}
 
       {/* Floating WhatsApp & Call quick buttons (visible across all views) */}
-      <FloatingContactButtons />
+      <FloatingContactButtons contacts={effectiveContacts} />
 
       {/* Non-intrusive bottom feedback toast */}
       {toastMessage && (

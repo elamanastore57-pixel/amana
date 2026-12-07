@@ -80,3 +80,29 @@ export const ORDER_STATUS_LABELS: Record<OrderStatus, string> = {
   shipped: 'تم الشحن',
   cancelled: 'ملغي',
 };
+
+export interface StoreContact {
+  id: string;
+  label: string;
+  description: string;
+  phone: string;
+  enableCall: boolean;
+  enableWhatsapp: boolean;
+  showFloating: boolean;
+  isPrimarySales: boolean;
+  sortOrder: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StoreContactPayload {
+  label: string;
+  description: string;
+  phone: string;
+  enableCall: boolean;
+  enableWhatsapp: boolean;
+  showFloating: boolean;
+  isPrimarySales: boolean;
+  sortOrder: number;
+}
+

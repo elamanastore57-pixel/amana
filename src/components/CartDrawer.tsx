@@ -11,11 +11,11 @@ import {
   X,
 } from 'lucide-react';
 import { createOrderDoc } from '../services/firestoreStore';
-import type { CartItem, Order, Product } from '../types';
+import type { CartItem, Order, Product, StoreContact } from '../types';
 import {
-  STORE_CONTACTS,
   formatPrice,
   isProductOutOfStock,
+  toWhatsappUrl,
 } from '../utils/format';
 import { ProductImage } from './ProductImage';
 
@@ -23,14 +23,12 @@ interface CartDrawerProps {
   open: boolean;
   items: CartItem[];
   products: Product[];
+  primaryContact: StoreContact | null;
   onClose: () => void;
   onUpdateQty: (productId: string, nextQty: number) => void;
   onRemoveItem: (productId: string) => void;
   onClearCart: () => void;
 }
-
-const STORE_WHATSAPP_NUMBER = STORE_CONTACTS.sales.whatsappNumber;
-const STORE_SALES_PHONE = STORE_CONTACTS.sales.phone;
 
 function normalizeArabicDigits(value: string): string {
   return value.replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)));
@@ -105,6 +103,7 @@ export function CartDrawer({
   open,
   items,
   products,
+  primaryContact,
   onClose,
   onUpdateQty,
   onRemoveItem,
@@ -134,6 +133,9 @@ export function CartDrawer({
 
   if (!open) return null;
 
+  const activeWhatsappPhone =
+    primaryContact && primaryContact.enableWhatsapp ? primaryContact.phone : '';
+
   const resolvedItems = items
     .map((item) => {
       const product = products.find((p) => p.id === item.productId);
@@ -148,19 +150,22 @@ export function CartDrawer({
   const shippingFee = resolvedItems.length > 0 ? 60 : 0;
   const total = subtotal + shippingFee;
 
-  const instantWhatsappUrl =
-    resolvedItems.length > 0
-      ? `https://wa.me/${STORE_WHATSAPP_NUMBER}?text=${encodeURIComponent(
+  const instantWhatsappUrl = activeWhatsappPhone
+    ? resolvedItems.length > 0
+      ? toWhatsappUrl(
+          activeWhatsappPhone,
           buildCartWhatsappMessage(resolvedItems, subtotal, shippingFee, total)
-        )}`
-      : `https://wa.me/${STORE_WHATSAPP_NUMBER}`;
+        )
+      : toWhatsappUrl(activeWhatsappPhone)
+    : '';
 
   const confirmedWhatsappText = confirmedOrder
     ? buildConfirmedOrderWhatsappMessage(confirmedOrder)
     : '';
-  const confirmedWhatsappUrl = confirmedOrder
-    ? `https://wa.me/${STORE_WHATSAPP_NUMBER}?text=${encodeURIComponent(confirmedWhatsappText)}`
-    : '';
+  const confirmedWhatsappUrl =
+    confirmedOrder && activeWhatsappPhone
+      ? toWhatsappUrl(activeWhatsappPhone, confirmedWhatsappText)
+      : '';
 
   const resetAndClose = () => {
     setErrorMsg('');
@@ -226,9 +231,9 @@ export function CartDrawer({
         })),
       });
 
-      const waUrl = `https://wa.me/${STORE_WHATSAPP_NUMBER}?text=${encodeURIComponent(
-        buildConfirmedOrderWhatsappMessage(savedOrder)
-      )}`;
+      const waUrl = activeWhatsappPhone
+        ? toWhatsappUrl(activeWhatsappPhone, buildConfirmedOrderWhatsappMessage(savedOrder))
+        : '';
 
       setConfirmedOrder(savedOrder);
       onClearCart();
@@ -239,10 +244,12 @@ export function CartDrawer({
       setNotes('');
       setStep('confirmed');
 
-      // Launch WhatsApp directly with the full order details
-      setTimeout(() => {
-        openExternalLink(waUrl);
-      }, 120);
+      // Launch WhatsApp directly with the full order details if active
+      if (waUrl) {
+        setTimeout(() => {
+          openExternalLink(waUrl);
+        }, 120);
+      }
     } catch {
       setErrorMsg('تعذر حفظ الطلب في قاعدة البيانات، يرجى المحاولة مرة أخرى.');
     } finally {
@@ -287,7 +294,11 @@ export function CartDrawer({
             <div className="p-5 rounded-xl bg-[#EFF6FF] dark:bg-[#132B52] border border-[#BFDBFE] dark:border-[#2B4C8C]">
               <div className="flex items-center gap-2 text-[#1E3A8A] dark:text-[#93C5FD] font-bold mb-2">
                 <CheckCircle2 className="w-5 h-5 shrink-0" />
-                <span>تم تسجيل طلبك — اضغط الزر الأخضر لإرساله على واتساب</span>
+                <span>
+                  {confirmedWhatsappUrl
+                    ? 'تم تسجيل طلبك — اضغط الزر الأخضر لإرساله على واتساب'
+                    : 'تم تسجيل طلبك بنجاح وسيتم التواصل معك'}
+                </span>
               </div>
               <p className="text-sm text-[#334155] dark:text-[#CBD5E1]">
                 رقم الطلب:{' '}
@@ -295,20 +306,24 @@ export function CartDrawer({
                   {confirmedOrder.orderNumber}
                 </span>
               </p>
-              <p className="text-xs text-[#475569] dark:text-[#94A3B8] mt-1">
-                إذا لم ينتقل المتصفح إلى واتساب تلقائياً، اضغط الزر الأخضر بالأسفل لإرسال الفاتورة للمبيعات فوراً.
-              </p>
+              {confirmedWhatsappUrl && (
+                <p className="text-xs text-[#475569] dark:text-[#94A3B8] mt-1">
+                  إذا لم ينتقل المتصفح إلى واتساب تلقائياً، اضغط الزر الأخضر بالأسفل لإرسال الفاتورة للمبيعات فوراً.
+                </p>
+              )}
             </div>
 
-            <a
-              href={confirmedWhatsappUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="w-full h-12 px-5 bg-[#15803D] text-white rounded-xl text-sm font-bold hover:bg-[#166534] transition-colors flex items-center justify-center gap-2 shadow-sm"
-            >
-              <MessageCircle className="w-5 h-5 shrink-0" />
-              <span>إرسال الطلب الآن إلى واتساب المبيعات ({STORE_SALES_PHONE})</span>
-            </a>
+            {confirmedWhatsappUrl && (
+              <a
+                href={confirmedWhatsappUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="w-full h-12 px-5 bg-[#15803D] text-white rounded-xl text-sm font-bold hover:bg-[#166534] transition-colors flex items-center justify-center gap-2 shadow-sm"
+              >
+                <MessageCircle className="w-5 h-5 shrink-0" />
+                <span>إرسال الطلب الآن إلى واتساب المبيعات ({activeWhatsappPhone})</span>
+              </a>
+            )}
 
             <button
               type="button"
@@ -462,17 +477,19 @@ export function CartDrawer({
                   }}
                   className="w-full h-11 px-5 bg-[#DC2626] text-white rounded-lg text-sm font-semibold hover:bg-[#B91C1C] transition-colors cursor-pointer"
                 >
-                  تأكيد الطلب وإرساله على واتساب
+                  {instantWhatsappUrl ? 'تأكيد الطلب وإرساله على واتساب' : 'إتمام وتأكيد الطلب'}
                 </button>
-                <a
-                  href={instantWhatsappUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="w-full h-11 px-5 bg-[#15803D] text-white rounded-lg text-sm font-semibold hover:bg-[#166534] transition-colors flex items-center justify-center gap-2"
-                >
-                  <MessageCircle className="w-4 h-4 shrink-0" />
-                  <span>طلب سريع مباشر عبر واتساب المبيعات</span>
-                </a>
+                {instantWhatsappUrl && (
+                  <a
+                    href={instantWhatsappUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="w-full h-11 px-5 bg-[#15803D] text-white rounded-lg text-sm font-semibold hover:bg-[#166534] transition-colors flex items-center justify-center gap-2"
+                  >
+                    <MessageCircle className="w-4 h-4 shrink-0" />
+                    <span>طلب سريع مباشر عبر واتساب المبيعات</span>
+                  </a>
+                )}
               </div>
             </div>
           </>

@@ -89,6 +89,41 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    // Store contact validator
+    function isValidContact(data, contactId) {
+      return data.keys().hasAll([
+          'id', 'label', 'description', 'phone',
+          'enableCall', 'enableWhatsapp', 'showFloating', 'isPrimarySales',
+          'sortOrder', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'label', 'description', 'phone',
+          'enableCall', 'enableWhatsapp', 'showFloating', 'isPrimarySales',
+          'sortOrder', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == contactId &&
+        isValidId(data.id) &&
+        data.label is string && data.label.size() >= 2 && data.label.size() <= 60 &&
+        data.description is string && data.description.size() <= 180 &&
+        data.phone is string && data.phone.size() >= 5 && data.phone.size() <= 24 &&
+        data.phone.matches('^[0-9+()\\s\\-]+$') &&
+        data.enableCall is bool &&
+        data.enableWhatsapp is bool &&
+        data.showFloating is bool &&
+        data.isPrimarySales is bool &&
+        data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 1000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // Store public settings validator
+    function isValidPublicSettings(data) {
+      return data.keys().hasAll(['contactsInitialized', 'updatedAt']) &&
+        data.keys().hasOnly(['contactsInitialized', 'updatedAt']) &&
+        data.contactsInitialized is bool &&
+        data.updatedAt is timestamp;
+    }
+
     // Order validator (enforces pending initial status, 60 EGP shipping fee, bounded items list)
     function isValidOrder(data, orderId) {
       return data.keys().hasAll([
@@ -171,6 +206,45 @@ service cloud.firestore {
           ])
         );
       allow delete: if isAdmin() && isValidId(productId);
+    }
+
+    // Store contacts collection (public storefront reads, admin-only mutations)
+    match /contacts/{contactId} {
+      allow get: if isValidId(contactId);
+      allow list: if true;
+      allow create: if isAdmin() &&
+        isValidId(contactId) &&
+        isValidContact(incoming(), contactId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() &&
+        isValidId(contactId) &&
+        isValidContact(incoming(), contactId) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'label', 'description', 'phone',
+          'enableCall', 'enableWhatsapp', 'showFloating', 'isPrimarySales',
+          'sortOrder', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(contactId);
+    }
+
+    // Store public settings (single public configuration doc managed by admin)
+    match /settings/{settingId} {
+      allow get: if settingId == 'public';
+      allow list: if false;
+      allow create: if isAdmin() &&
+        settingId == 'public' &&
+        isValidPublicSettings(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() &&
+        settingId == 'public' &&
+        isValidPublicSettings(incoming()) &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['contactsInitialized', 'updatedAt']);
+      allow delete: if false;
     }
 
     // Orders collection (PII isolated to admin reads; shoppers can create pending orders)

@@ -1,17 +1,18 @@
 import { useState } from 'react';
 import { Minus, Plus, ShieldCheck, X, AlertCircle, CheckCircle2 } from 'lucide-react';
-import type { CategoryItem, Product } from '../types';
+import type { CategoryItem, Product, StoreContact } from '../types';
 import {
-  STORE_CONTACTS,
   formatPrice,
   getCategoryName,
   isProductOutOfStock,
+  toWhatsappUrl,
 } from '../utils/format';
 import { ProductImage } from './ProductImage';
 
 interface ProductDetailModalProps {
   product: Product | null;
   categories: CategoryItem[];
+  primaryContact: StoreContact | null;
   inCartQty: number;
   onClose: () => void;
   onAddToCart: (product: Product, quantity: number) => void;
@@ -20,6 +21,7 @@ interface ProductDetailModalProps {
 export function ProductDetailModal({
   product,
   categories,
+  primaryContact,
   inCartQty,
   onClose,
   onAddToCart,
@@ -30,7 +32,13 @@ export function ProductDetailModal({
 
   const outOfStock = isProductOutOfStock(product);
   const maxAddable = Math.max(0, product.stock - inCartQty);
-  const { phone, whatsappUrl } = STORE_CONTACTS.sales;
+  const whatsappHref =
+    primaryContact && primaryContact.enableWhatsapp
+      ? toWhatsappUrl(
+          primaryContact.phone,
+          `السلام عليكم، أستفسر عن: ${product.name} (${product.sku})`
+        )
+      : '';
 
   const handleConfirm = () => {
     if (outOfStock || maxAddable <= 0) return;
@@ -173,16 +181,16 @@ export function ProductDetailModal({
                 : 'أضف إلى سلة التسوق'}
             </button>
 
-            <a
-              href={`${whatsappUrl}?text=${encodeURIComponent(
-                `السلام عليكم، أستفسر عن: ${product.name} (${product.sku})`
-              )}`}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="w-full h-11 px-4 rounded-lg border border-[#CBD5E1] dark:border-[#2B4C8C] bg-[#F8FAFC] dark:bg-[#132B52] hover:bg-[#E2E8F0] dark:hover:bg-[#1E3A8A] text-xs font-semibold text-[#1E3A8A] dark:text-white flex items-center justify-center transition-colors"
-            >
-              استفسار مبيعات عبر واتساب ({phone})
-            </a>
+            {whatsappHref && primaryContact && (
+              <a
+                href={whatsappHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="w-full h-11 px-4 rounded-lg border border-[#CBD5E1] dark:border-[#2B4C8C] bg-[#F8FAFC] dark:bg-[#132B52] hover:bg-[#E2E8F0] dark:hover:bg-[#1E3A8A] text-xs font-semibold text-[#1E3A8A] dark:text-white flex items-center justify-center transition-colors"
+              >
+                استفسار {primaryContact.label} عبر واتساب ({primaryContact.phone})
+              </a>
+            )}
           </div>
         </div>
       </div>

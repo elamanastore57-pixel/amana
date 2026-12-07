@@ -1,4 +1,4 @@
-import type { CategoryItem, Product } from '../types';
+import type { CategoryItem, Product, StoreContact } from '../types';
 
 export const STORE_CONTACTS = {
   sales: {
@@ -18,6 +18,93 @@ export const STORE_CONTACTS = {
     whatsappUrl: 'https://wa.me/201098454444',
   },
 } as const;
+
+export const DEFAULT_STORE_CONTACTS: StoreContact[] = [
+  {
+    id: 'contact-sales',
+    label: 'المبيعات والطلبات',
+    description: 'لاستقبال الطلبات، عروض الأسعار، وتأكيد الشحن الفوري.',
+    phone: '01063464342',
+    enableCall: true,
+    enableWhatsapp: true,
+    showFloating: true,
+    isPrimarySales: true,
+    sortOrder: 0,
+    createdAt: '2026-11-20T10:00:00.000Z',
+    updatedAt: '2026-11-20T10:00:00.000Z',
+  },
+  {
+    id: 'contact-support',
+    label: 'خدمة العملاء',
+    description: 'لمتابعة حالة الطلبات، مواعيد التسليم، وخدمات ما بعد البيع.',
+    phone: '01021838479',
+    enableCall: true,
+    enableWhatsapp: true,
+    showFloating: false,
+    isPrimarySales: false,
+    sortOrder: 1,
+    createdAt: '2026-11-20T10:00:00.000Z',
+    updatedAt: '2026-11-20T10:00:00.000Z',
+  },
+  {
+    id: 'contact-complaints',
+    label: 'الشكاوى والاستفسارات',
+    description: 'لاستقبال الملاحظات، الاستفسارات الفنية، والشكاوى على مدار اليوم.',
+    phone: '01098454444',
+    enableCall: true,
+    enableWhatsapp: true,
+    showFloating: false,
+    isPrimarySales: false,
+    sortOrder: 2,
+    createdAt: '2026-11-20T10:00:00.000Z',
+    updatedAt: '2026-11-20T10:00:00.000Z',
+  },
+];
+
+export function normalizePhoneInput(raw: string): string {
+  return raw
+    .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+    .replace(/[^\d+()\s-]/g, '')
+    .trim()
+    .slice(0, 24);
+}
+
+export function toWhatsappNumber(phone: string): string {
+  let digits = normalizePhoneInput(phone).replace(/\D/g, '');
+  if (digits.startsWith('00')) {
+    digits = digits.slice(2);
+  }
+  if (/^0\d{9,10}$/.test(digits)) {
+    digits = `2${digits}`;
+  }
+  return digits;
+}
+
+export function toWhatsappUrl(phone: string, text?: string): string {
+  const num = toWhatsappNumber(phone);
+  if (!num) return '';
+  if (text && text.trim()) {
+    return `https://wa.me/${num}?text=${encodeURIComponent(text)}`;
+  }
+  return `https://wa.me/${num}`;
+}
+
+export function toTelUrl(phone: string): string {
+  const clean = normalizePhoneInput(phone).replace(/[\s()-]/g, '');
+  return clean ? `tel:${clean}` : '';
+}
+
+export function getPrimarySalesContact(contacts: StoreContact[]): StoreContact | null {
+  if (contacts.length === 0) return null;
+  return (
+    contacts.find((c) => c.isPrimarySales && (c.enableWhatsapp || c.enableCall)) ??
+    contacts.find((c) => c.isPrimarySales) ??
+    contacts.find((c) => c.enableWhatsapp) ??
+    contacts[0] ??
+    null
+  );
+}
 
 export function getCategoryName(
   categories: CategoryItem[],

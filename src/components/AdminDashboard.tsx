@@ -7,9 +7,14 @@ import {
   FolderPlus,
   KeyRound,
   LogOut,
+  MessageCircle,
   Minus,
+  Phone,
   Plus,
+  RotateCcw,
   Search,
+  Sparkles,
+  Star,
   Trash2,
 } from 'lucide-react';
 import { ADMIN_EMAIL } from '../firebase';
@@ -17,10 +22,15 @@ import { auth, googleProvider, signInWithPopup, signOut } from '../firebaseAuth'
 import {
   clearAllProductsBatch,
   createCategory,
+  createContactDoc,
   deleteCategoryDoc,
+  deleteContactDoc,
   deleteProductDoc,
   importCatalogToFirestore,
+  restoreDefaultContactsBatch,
   subscribeOrders,
+  updateCategoryDoc,
+  updateContactDoc,
   updateOrderStatusDoc,
   updateProductStockDoc,
 } from '../services/firestoreStore';
@@ -30,6 +40,8 @@ import {
   type Order,
   type OrderStatus,
   type Product,
+  type StoreContact,
+  type StoreContactPayload,
 } from '../types';
 import { formatPrice, getCategoryName, isProductOutOfStock } from '../utils/format';
 import { ProductFormModal } from './ProductFormModal';
@@ -38,6 +50,9 @@ import { ProductImage } from './ProductImage';
 interface AdminDashboardProps {
   products: Product[];
   categories: CategoryItem[];
+  contacts: StoreContact[];
+  rawFirestoreContacts: StoreContact[];
+  contactsInitialized: boolean;
   authReady: boolean;
   isAdminAuthenticated: boolean;
   adminEmail: string | null;
@@ -91,6 +106,9 @@ const DEFAULT_STARTER_PRODUCTS: Product[] = [
 export function AdminDashboard({
   products,
   categories,
+  contacts,
+  rawFirestoreContacts,
+  contactsInitialized,
   authReady,
   isAdminAuthenticated,
   adminEmail,
@@ -99,7 +117,7 @@ export function AdminDashboard({
   const [authError, setAuthError] = useState('');
   const [authBusy, setAuthBusy] = useState(false);
 
-  const [activeTab, setActiveTab] = useState<'inventory' | 'categories' | 'orders'>(
+  const [activeTab, setActiveTab] = useState<'inventory' | 'categories' | 'contacts' | 'orders'>(
     'inventory'
   );
   const [searchQuery, setSearchQuery] = useState('');
@@ -114,12 +132,26 @@ export function AdminDashboard({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [actionMessage, setActionMessage] = useState('');
 
-  // Dynamic category creation & deletion state
+  // Dynamic category creation, renaming & deletion state
   const [newCategoryName, setNewCategoryName] = useState('');
+  const [editingCategoryId, setEditingCategoryId] = useState<string | null>(null);
+  const [editingCategoryName, setEditingCategoryName] = useState('');
   const [categoryBusy, setCategoryBusy] = useState(false);
   const [confirmDeleteCategoryId, setConfirmDeleteCategoryId] = useState<string | null>(
     null
   );
+
+  // Dynamic contact numbers & floating watermark management state
+  const [editingContactId, setEditingContactId] = useState<string | null>(null);
+  const [contactLabel, setContactLabel] = useState('');
+  const [contactPhone, setContactPhone] = useState('');
+  const [contactDescription, setContactDescription] = useState('');
+  const [contactEnableCall, setContactEnableCall] = useState(true);
+  const [contactEnableWhatsapp, setContactEnableWhatsapp] = useState(true);
+  const [contactShowFloating, setContactShowFloating] = useState(true);
+  const [contactIsPrimarySales, setContactIsPrimarySales] = useState(false);
+  const [contactBusy, setContactBusy] = useState(false);
+  const [confirmDeleteContactId, setConfirmDeleteContactId] = useState<string | null>(null);
 
   const [orders, setOrders] = useState<Order[]>([]);
   const [ordersLoading, setOrdersLoading] = useState(false);
@@ -331,12 +363,48 @@ export function AdminDashboard({
     }
   };
 
+  const handleSaveCategoryName = async (categoryId: string) => {
+    const trimmed = editingCategoryName.trim();
+    if (trimmed.length < 2) {
+      setActionMessage('اسم التصنيف يجب أن يكون حرفين على الأقل.');
+      return;
+    }
+    if (
+      categories.some(
+        (c) => c.id !== categoryId && c.name.trim().toLowerCase() === trimmed.toLowerCase()
+      )
+    ) {
+      setActionMessage('يوجد تصنيف آخر بنفس الاسم بالفعل.');
+      return;
+    }
+    setCategoryBusy(true);
+    setActionMessage('');
+    try {
+      await updateCategoryDoc(categoryId, trimmed);
+      setEditingCategoryId(null);
+      setEditingCategoryName('');
+      setActionMessage(`تم تعديل اسم التصنيف إلى "${trimmed}" بنجاح.`);
+    } catch (err) {
+      setActionMessage(
+        err instanceof Error && !err.message.startsWith('{')
+          ? err.message
+          : 'تعذر تعديل اسم التصنيف.'
+      );
+    } finally {
+      setCategoryBusy(false);
+    }
+  };
+
   const handleDeleteCategory = async (categoryId: string) => {
     setCategoryBusy(true);
     setActionMessage('');
     try {
       await deleteCategoryDoc(categoryId);
       setConfirmDeleteCategoryId(null);
+      if (editingCategoryId === categoryId) {
+        setEditingCategoryId(null);
+        setEditingCategoryName('');
+      }
       setActionMessage('تم حذف التصنيف من المتجر.');
     } catch {
       setActionMessage('حدث خطأ أثناء حذف التصنيف.');
@@ -350,6 +418,155 @@ export function AdminDashboard({
       await updateOrderStatusDoc(orderId, status);
     } catch {
       setActionMessage('تعذر تحديث حالة الطلب.');
+    }
+  };
+
+  const resetContactForm = () => {
+    setEditingContactId(null);
+    setContactLabel('');
+    setContactPhone('');
+    setContactDescription('');
+    setContactEnableCall(true);
+    setContactEnableWhatsapp(true);
+    setContactShowFloating(true);
+    setContactIsPrimarySales(false);
+  };
+
+  const startEditingContact = (contact: StoreContact) => {
+    setEditingContactId(contact.id);
+    setContactLabel(contact.label);
+    setContactPhone(contact.phone);
+    setContactDescription(contact.description);
+    setContactEnableCall(contact.enableCall);
+    setContactEnableWhatsapp(contact.enableWhatsapp);
+    setContactShowFloating(contact.showFloating);
+    setContactIsPrimarySales(contact.isPrimarySales);
+    setActionMessage('');
+  };
+
+  const formatContactError = (err: unknown, fallback: string): string => {
+    if (err instanceof Error) {
+      if (err.message.includes('permission-denied') || err.message.includes('Missing or insufficient permissions')) {
+        return 'صلاحيات Firestore لقسم الأرقام غير محدثة بعد. حدّث ملف firestore.rules في لوحة Firebase.';
+      }
+      if (!err.message.startsWith('{')) {
+        return err.message;
+      }
+    }
+    return fallback;
+  };
+
+  const handleSaveContact = async (e: FormEvent) => {
+    e.preventDefault();
+    setContactBusy(true);
+    setActionMessage('');
+    const context = {
+      existingContacts: rawFirestoreContacts,
+      contactsInitialized,
+    };
+
+    try {
+      if (editingContactId) {
+        const existing = contacts.find((c) => c.id === editingContactId);
+        const payload: StoreContactPayload = {
+          label: contactLabel,
+          description: contactDescription,
+          phone: contactPhone,
+          enableCall: contactEnableCall,
+          enableWhatsapp: contactEnableWhatsapp,
+          showFloating: contactShowFloating,
+          isPrimarySales: contactIsPrimarySales,
+          sortOrder: existing ? existing.sortOrder : contacts.length,
+        };
+        await updateContactDoc(editingContactId, payload, context);
+        setActionMessage(`تم تحديث رقم "${contactLabel.trim()}" بنجاح على الموقع والعلامات المائية.`);
+      } else {
+        const payload: StoreContactPayload = {
+          label: contactLabel,
+          description: contactDescription,
+          phone: contactPhone,
+          enableCall: contactEnableCall,
+          enableWhatsapp: contactEnableWhatsapp,
+          showFloating: contactShowFloating,
+          isPrimarySales: contactIsPrimarySales || contacts.length === 0,
+          sortOrder: contacts.reduce((max, c) => Math.max(max, c.sortOrder), -1) + 1,
+        };
+        await createContactDoc(payload, context);
+        setActionMessage(`تمت إضافة رقم "${contactLabel.trim()}" وظهوره فوراً على الموقع.`);
+      }
+      resetContactForm();
+    } catch (err) {
+      setActionMessage(formatContactError(err, 'تعذر حفظ رقم التواصل.'));
+    } finally {
+      setContactBusy(false);
+    }
+  };
+
+  const handleQuickUpdateContact = async (
+    contact: StoreContact,
+    patch: Partial<StoreContactPayload>,
+    successMsg: string
+  ) => {
+    setContactBusy(true);
+    setActionMessage('');
+    try {
+      await updateContactDoc(
+        contact.id,
+        {
+          label: contact.label,
+          description: contact.description,
+          phone: contact.phone,
+          enableCall: patch.enableCall ?? contact.enableCall,
+          enableWhatsapp: patch.enableWhatsapp ?? contact.enableWhatsapp,
+          showFloating: patch.showFloating ?? contact.showFloating,
+          isPrimarySales: patch.isPrimarySales ?? contact.isPrimarySales,
+          sortOrder: contact.sortOrder,
+        },
+        {
+          existingContacts: rawFirestoreContacts,
+          contactsInitialized,
+        }
+      );
+      setActionMessage(successMsg);
+    } catch (err) {
+      setActionMessage(formatContactError(err, 'تعذر تحديث إعدادات الرقم.'));
+    } finally {
+      setContactBusy(false);
+    }
+  };
+
+  const handleDeleteContact = async (contactId: string) => {
+    setContactBusy(true);
+    setActionMessage('');
+    try {
+      await deleteContactDoc(contactId, {
+        existingContacts: rawFirestoreContacts,
+        contactsInitialized,
+      });
+      if (editingContactId === contactId) {
+        resetContactForm();
+      }
+      setConfirmDeleteContactId(null);
+      setActionMessage('تم حذف الرقم من الموقع ومن العلامات المائية فوراً.');
+    } catch (err) {
+      setActionMessage(formatContactError(err, 'تعذر حذف الرقم.'));
+    } finally {
+      setContactBusy(false);
+    }
+  };
+
+  const handleRestoreDefaultContacts = async () => {
+    setContactBusy(true);
+    setActionMessage('');
+    try {
+      await restoreDefaultContactsBatch(rawFirestoreContacts);
+      resetContactForm();
+      setConfirmDeleteContactId(null);
+      setActionMessage('تمت استعادة أرقام التواصل الافتراضية بنجاح.');
+    } catch (err) {
+      setActionMessage(formatContactError(err, 'تعذر استعادة الأرقام الافتراضية.'));
+    } finally {
+      setContactBusy(false);
     }
   };
 
@@ -497,7 +714,7 @@ export function AdminDashboard({
 
       {/* Sub-navigation Tabs */}
       <div className="flex items-center justify-between flex-wrap gap-3 border-b border-[#CBD5E1] dark:border-[#3B82F6]/30 pb-3">
-        <div className="grid grid-cols-3 sm:flex items-center gap-2 w-full sm:w-auto">
+        <div className="grid grid-cols-2 sm:flex items-center gap-2 w-full sm:w-auto">
           <button
             type="button"
             onClick={() => setActiveTab('inventory')}
@@ -519,6 +736,17 @@ export function AdminDashboard({
             }`}
           >
             التصنيفات ({categories.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('contacts')}
+            className={`h-10 px-3 sm:px-4 text-xs sm:text-sm font-semibold rounded-lg transition-colors cursor-pointer ${
+              activeTab === 'contacts'
+                ? 'bg-[#DC2626] text-white'
+                : 'bg-white dark:bg-[#0F2444] text-[#0F172A] dark:text-[#E2E8F0] border border-[#CBD5E1] dark:border-[#1E3A8A] hover:bg-[#EFF6FF] dark:hover:bg-[#132B52]'
+            }`}
+          >
+            أرقام التواصل ({contacts.length})
           </button>
           <button
             type="button"
@@ -997,47 +1225,407 @@ export function AdminDashboard({
               {categories.map((cat) => {
                 const count = products.filter((p) => p.category === cat.id).length;
                 const isConfirming = confirmDeleteCategoryId === cat.id;
+                const isEditing = editingCategoryId === cat.id;
 
                 return (
                   <div
                     key={cat.id}
                     className="bg-white dark:bg-[#0F2444] border border-[#CBD5E1] dark:border-[#1E3A8A] rounded-xl p-5 flex flex-col justify-between gap-4"
                   >
-                    <div>
-                      <h3 className="text-base font-bold text-[#0F172A] dark:text-white">{cat.name}</h3>
-                      <p className="text-xs text-[#64748B] dark:text-[#94A3B8] mt-1 tabular-nums">
-                        عدد المنتجات المرتبطة: {count}
-                      </p>
-                    </div>
+                    {isEditing ? (
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          void handleSaveCategoryName(cat.id);
+                        }}
+                        className="space-y-3"
+                      >
+                        <div>
+                          <label className="block text-xs font-semibold text-[#334155] dark:text-[#CBD5E1] mb-1.5">
+                            تعديل اسم الصنف
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            maxLength={60}
+                            autoFocus
+                            value={editingCategoryName}
+                            onChange={(e) => setEditingCategoryName(e.target.value)}
+                            className="w-full h-10 px-3 text-sm text-[#0F172A] dark:text-white border border-[#1E3A8A] dark:border-[#60A5FA] rounded-lg bg-[#F8FAFC] dark:bg-[#132B52] focus:outline-none focus:border-[#DC2626]"
+                          />
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <button
+                            type="submit"
+                            disabled={categoryBusy}
+                            className="h-9 text-xs font-semibold bg-[#1E3A8A] hover:bg-[#1D4ED8] text-white rounded-lg disabled:opacity-60 cursor-pointer"
+                          >
+                            {categoryBusy ? 'جاري الحفظ...' : 'حفظ التعديل'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingCategoryId(null);
+                              setEditingCategoryName('');
+                            }}
+                            className="h-9 text-xs font-semibold border border-[#CBD5E1] dark:border-[#2B4C8C] bg-white dark:bg-[#132B52] text-[#0F172A] dark:text-white rounded-lg cursor-pointer"
+                          >
+                            إلغاء
+                          </button>
+                        </div>
+                      </form>
+                    ) : (
+                      <>
+                        <div>
+                          <h3 className="text-base font-bold text-[#0F172A] dark:text-white">{cat.name}</h3>
+                          <p className="text-xs text-[#64748B] dark:text-[#94A3B8] mt-1 tabular-nums">
+                            عدد المنتجات المرتبطة: {count}
+                          </p>
+                        </div>
 
-                    {isConfirming ? (
-                      <div className="grid grid-cols-2 gap-2">
+                        {isConfirming ? (
+                          <div className="grid grid-cols-2 gap-2">
+                            <button
+                              type="button"
+                              disabled={categoryBusy}
+                              onClick={() => handleDeleteCategory(cat.id)}
+                              className="h-10 text-xs font-semibold bg-[#DC2626] text-white rounded-lg cursor-pointer"
+                            >
+                              تأكيد الحذف
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteCategoryId(null)}
+                              className="h-10 text-xs font-semibold border border-[#CBD5E1] dark:border-[#2B4C8C] bg-white dark:bg-[#132B52] text-[#0F172A] dark:text-white rounded-lg cursor-pointer"
+                            >
+                              تراجع
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="grid grid-cols-2 gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingCategoryId(cat.id);
+                                setEditingCategoryName(cat.name);
+                                setConfirmDeleteCategoryId(null);
+                                setActionMessage('');
+                              }}
+                              className="h-10 inline-flex items-center justify-center gap-1.5 text-xs font-semibold border border-[#CBD5E1] dark:border-[#2B4C8C] bg-[#F8FAFC] dark:bg-[#132B52] text-[#1E3A8A] dark:text-[#93C5FD] hover:bg-[#EFF6FF] dark:hover:bg-[#1E3A8A] rounded-lg cursor-pointer"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                              <span>تعديل الاسم</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteCategoryId(cat.id)}
+                              className="h-10 inline-flex items-center justify-center gap-1.5 text-xs font-semibold border border-[#FECACA] dark:border-[#DC2626]/40 bg-[#FEF2F2] dark:bg-[#450A0A]/50 text-[#DC2626] dark:text-[#FCA5A5] hover:bg-[#FEE2E2] dark:hover:bg-[#7F1D1D]/50 rounded-lg cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>حذف التصنيف</span>
+                            </button>
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      ) : activeTab === 'contacts' ? (
+        <div className="space-y-6">
+          {/* Add / Edit Contact Form */}
+          <form
+            onSubmit={handleSaveContact}
+            className="bg-white dark:bg-[#0F2444] border border-[#CBD5E1] dark:border-[#1E3A8A] rounded-xl p-5 sm:p-6 space-y-4"
+          >
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-bold text-[#0F2952] dark:text-white">
+                  {editingContactId ? 'تعديل رقم التواصل' : 'إضافة رقم تواصل جديد للموقع والعلامات المائية'}
+                </h2>
+                <p className="text-xs text-[#64748B] dark:text-[#94A3B8] mt-0.5">
+                  يمكنك إضافة أو حذف أي رقم في أي وقت، والتحكم في ظهوره داخل الأزرار العائمة (العلامات المائية) أو استقبال طلبات السلة.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={contactBusy}
+                onClick={handleRestoreDefaultContacts}
+                className="h-9 px-3.5 inline-flex items-center justify-center gap-1.5 text-xs font-semibold border border-[#CBD5E1] dark:border-[#2B4C8C] bg-[#F8FAFC] dark:bg-[#132B52] text-[#1E3A8A] dark:text-[#93C5FD] hover:bg-[#E2E8F0] dark:hover:bg-[#1E3A8A] rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>استعادة الأرقام الافتراضية</span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div>
+                <label className="block text-xs font-semibold text-[#334155] dark:text-[#CBD5E1] mb-1.5">
+                  اسم القسم أو التسمية *
+                </label>
+                <input
+                  type="text"
+                  required
+                  maxLength={60}
+                  value={contactLabel}
+                  onChange={(e) => setContactLabel(e.target.value)}
+                  placeholder="مثال: المبيعات والطلبات / فرع القاهرة"
+                  className="w-full h-11 px-3.5 text-sm text-[#0F172A] dark:text-white placeholder:text-[#94A3B8] border border-[#CBD5E1] dark:border-[#2B4C8C] rounded-lg bg-[#F8FAFC] dark:bg-[#132B52] focus:outline-none focus:border-[#1E3A8A] dark:focus:border-[#93C5FD]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#334155] dark:text-[#CBD5E1] mb-1.5">
+                  رقم الهاتف / الواتساب *
+                </label>
+                <input
+                  type="tel"
+                  required
+                  maxLength={24}
+                  value={contactPhone}
+                  onChange={(e) => setContactPhone(e.target.value)}
+                  placeholder="مثال: 01063464342"
+                  className="w-full h-11 px-3.5 text-sm font-mono text-[#0F172A] dark:text-white placeholder:text-[#94A3B8] border border-[#CBD5E1] dark:border-[#2B4C8C] rounded-lg bg-[#F8FAFC] dark:bg-[#132B52] focus:outline-none focus:border-[#1E3A8A] dark:focus:border-[#93C5FD]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#334155] dark:text-[#CBD5E1] mb-1.5">
+                  وصف مختصر (اختياري)
+                </label>
+                <input
+                  type="text"
+                  maxLength={180}
+                  value={contactDescription}
+                  onChange={(e) => setContactDescription(e.target.value)}
+                  placeholder="مثال: لاستقبال الطلبات والاستفسارات الفورية"
+                  className="w-full h-11 px-3.5 text-sm text-[#0F172A] dark:text-white placeholder:text-[#94A3B8] border border-[#CBD5E1] dark:border-[#2B4C8C] rounded-lg bg-[#F8FAFC] dark:bg-[#132B52] focus:outline-none focus:border-[#1E3A8A] dark:focus:border-[#93C5FD]"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-1">
+              <label className="flex items-center gap-2.5 p-3 rounded-lg border border-[#CBD5E1] dark:border-[#2B4C8C] bg-[#F8FAFC] dark:bg-[#132B52] cursor-pointer text-xs font-semibold text-[#0F172A] dark:text-white">
+                <input
+                  type="checkbox"
+                  checked={contactEnableCall}
+                  onChange={(e) => setContactEnableCall(e.target.checked)}
+                  className="w-4 h-4 accent-[#1E3A8A]"
+                />
+                <span>تفعيل الاتصال الهاتفي</span>
+              </label>
+
+              <label className="flex items-center gap-2.5 p-3 rounded-lg border border-[#CBD5E1] dark:border-[#2B4C8C] bg-[#F8FAFC] dark:bg-[#132B52] cursor-pointer text-xs font-semibold text-[#0F172A] dark:text-white">
+                <input
+                  type="checkbox"
+                  checked={contactEnableWhatsapp}
+                  onChange={(e) => setContactEnableWhatsapp(e.target.checked)}
+                  className="w-4 h-4 accent-[#15803D]"
+                />
+                <span>تفعيل زر الواتساب</span>
+              </label>
+
+              <label className="flex items-center gap-2.5 p-3 rounded-lg border border-[#CBD5E1] dark:border-[#2B4C8C] bg-[#F8FAFC] dark:bg-[#132B52] cursor-pointer text-xs font-semibold text-[#0F172A] dark:text-white">
+                <input
+                  type="checkbox"
+                  checked={contactShowFloating}
+                  onChange={(e) => setContactShowFloating(e.target.checked)}
+                  className="w-4 h-4 accent-[#DC2626]"
+                />
+                <span>إظهار في العلامات المائية (العائمة)</span>
+              </label>
+
+              <label className="flex items-center gap-2.5 p-3 rounded-lg border border-[#CBD5E1] dark:border-[#2B4C8C] bg-[#F8FAFC] dark:bg-[#132B52] cursor-pointer text-xs font-semibold text-[#0F172A] dark:text-white">
+                <input
+                  type="checkbox"
+                  checked={contactIsPrimarySales}
+                  onChange={(e) => setContactIsPrimarySales(e.target.checked)}
+                  className="w-4 h-4 accent-[#1E3A8A]"
+                />
+                <span>الرقم الرئيسي لطلبات السلة</span>
+              </label>
+            </div>
+
+            <div className="flex items-center justify-end gap-2.5 pt-2">
+              {editingContactId && (
+                <button
+                  type="button"
+                  onClick={resetContactForm}
+                  className="h-11 px-5 border border-[#CBD5E1] dark:border-[#2B4C8C] bg-white dark:bg-[#132B52] text-[#0F172A] dark:text-white text-sm font-semibold rounded-lg hover:bg-[#F8FAFC] dark:hover:bg-[#1E3A8A] cursor-pointer"
+                >
+                  إلغاء التعديل
+                </button>
+              )}
+              <button
+                type="submit"
+                disabled={contactBusy}
+                className="h-11 px-6 bg-[#DC2626] text-white text-sm font-semibold rounded-lg hover:bg-[#B91C1C] disabled:opacity-60 transition-colors inline-flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                <span>
+                  {contactBusy
+                    ? 'جاري الحفظ...'
+                    : editingContactId
+                    ? 'حفظ تعديلات الرقم'
+                    : 'إضافة الرقم للموقع'}
+                </span>
+              </button>
+            </div>
+          </form>
+
+          {/* Contacts List */}
+          {contacts.length === 0 ? (
+            <div className="bg-white dark:bg-[#0F2444] border border-[#CBD5E1] dark:border-[#1E3A8A] rounded-xl p-10 text-center space-y-3">
+              <p className="text-base font-semibold text-[#0F172A] dark:text-white">
+                لا توجد أرقام معروضة حالياً على الموقع أو العلامات المائية
+              </p>
+              <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
+                تم إخفاء وحذف جميع الأرقام. يمكنك إضافة أي رقم جديد من النموذج أعلاه أو استعادة الأرقام الافتراضية.
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {contacts.map((contact) => {
+                const isConfirming = confirmDeleteContactId === contact.id;
+                return (
+                  <div
+                    key={contact.id}
+                    className="bg-white dark:bg-[#0F2444] border border-[#CBD5E1] dark:border-[#1E3A8A] rounded-xl p-5 flex flex-col justify-between gap-4"
+                  >
+                    <div className="space-y-2.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <h3 className="text-base font-bold text-[#0F172A] dark:text-white">
+                            {contact.label}
+                          </h3>
+                          <p className="font-mono tabular-nums text-lg font-bold text-[#1E3A8A] dark:text-[#93C5FD] mt-0.5">
+                            {contact.phone}
+                          </p>
+                        </div>
+
+                        {contact.isPrimarySales && (
+                          <span className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[#EFF6FF] dark:bg-[#132B52] border border-[#BFDBFE] dark:border-[#2B4C8C] text-[11px] font-bold text-[#1E3A8A] dark:text-[#93C5FD] whitespace-nowrap">
+                            <Star className="w-3 h-3 fill-current" />
+                            <span>رقم السلة الرئيسي</span>
+                          </span>
+                        )}
+                      </div>
+
+                      {contact.description && (
+                        <p className="text-xs text-[#475569] dark:text-[#CBD5E1] leading-relaxed">
+                          {contact.description}
+                        </p>
+                      )}
+
+                      <div className="flex flex-wrap items-center gap-1.5 pt-1 text-[11px] font-semibold">
+                        <span
+                          className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border ${
+                            contact.enableCall
+                              ? 'border-[#CBD5E1] dark:border-[#2B4C8C] bg-[#F8FAFC] dark:bg-[#132B52] text-[#0F172A] dark:text-white'
+                              : 'border-[#E2E8F0] dark:border-[#1E3A8A] text-[#94A3B8] line-through'
+                          }`}
+                        >
+                          <Phone className="w-3 h-3" />
+                          <span>اتصال</span>
+                        </span>
+
+                        <span
+                          className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border ${
+                            contact.enableWhatsapp
+                              ? 'border-[#BBF7D0] dark:border-[#15803D]/50 bg-[#F0FDF4] dark:bg-[#14532D]/40 text-[#15803D] dark:text-[#4ADE80]'
+                              : 'border-[#E2E8F0] dark:border-[#1E3A8A] text-[#94A3B8] line-through'
+                          }`}
+                        >
+                          <MessageCircle className="w-3 h-3" />
+                          <span>واتساب</span>
+                        </span>
+
                         <button
                           type="button"
-                          disabled={categoryBusy}
-                          onClick={() => handleDeleteCategory(cat.id)}
-                          className="h-10 text-xs font-semibold bg-[#DC2626] text-white rounded-lg cursor-pointer"
+                          disabled={contactBusy}
+                          onClick={() =>
+                            handleQuickUpdateContact(
+                              contact,
+                              { showFloating: !contact.showFloating },
+                              !contact.showFloating
+                                ? `تم إظهار "${contact.label}" في العلامات المائية العائمة.`
+                                : `تم إخفاء "${contact.label}" من العلامات المائية العائمة.`
+                            )
+                          }
+                          className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border cursor-pointer transition-colors ${
+                            contact.showFloating
+                              ? 'border-[#FECACA] dark:border-[#DC2626]/50 bg-[#FEF2F2] dark:bg-[#7F1D1D]/40 text-[#DC2626] dark:text-[#FCA5A5]'
+                              : 'border-[#E2E8F0] dark:border-[#2B4C8C] bg-white dark:bg-[#0B1E3D] text-[#64748B] dark:text-[#94A3B8] hover:text-[#0F172A] dark:hover:text-white'
+                          }`}
                         >
-                          تأكيد الحذف
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteCategoryId(null)}
-                          className="h-10 text-xs font-semibold border border-[#CBD5E1] dark:border-[#2B4C8C] bg-white dark:bg-[#132B52] text-[#0F172A] dark:text-white rounded-lg cursor-pointer"
-                        >
-                          تراجع
+                          <Sparkles className="w-3 h-3" />
+                          <span>
+                            {contact.showFloating ? 'ظاهر بالعلامة المائية' : 'إظهار بالعلامة المائية'}
+                          </span>
                         </button>
                       </div>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteCategoryId(cat.id)}
-                        className="h-10 w-full inline-flex items-center justify-center gap-1.5 text-xs font-semibold border border-[#FECACA] dark:border-[#DC2626]/40 bg-[#FEF2F2] dark:bg-[#450A0A]/50 text-[#DC2626] dark:text-[#FCA5A5] hover:bg-[#FEE2E2] dark:hover:bg-[#7F1D1D]/50 rounded-lg cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        <span>حذف التصنيف</span>
-                      </button>
-                    )}
+                    </div>
+
+                    <div className="space-y-2 pt-3 border-t border-[#E2E8F0] dark:border-[#1E3A8A]">
+                      {!contact.isPrimarySales && (
+                        <button
+                          type="button"
+                          disabled={contactBusy}
+                          onClick={() =>
+                            handleQuickUpdateContact(
+                              contact,
+                              { isPrimarySales: true },
+                              `تم تعيين "${contact.label}" كرقم السلة والطلبات الرئيسي.`
+                            )
+                          }
+                          className="w-full h-9 text-xs font-semibold border border-[#CBD5E1] dark:border-[#2B4C8C] bg-[#F8FAFC] dark:bg-[#132B52] text-[#1E3A8A] dark:text-[#93C5FD] hover:bg-[#EFF6FF] dark:hover:bg-[#1E3A8A] rounded-lg cursor-pointer"
+                        >
+                          تعيين كرقم المبيعات الرئيسي للسلة
+                        </button>
+                      )}
+
+                      {isConfirming ? (
+                        <div className="grid grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            disabled={contactBusy}
+                            onClick={() => handleDeleteContact(contact.id)}
+                            className="h-10 text-xs font-semibold bg-[#DC2626] text-white rounded-lg cursor-pointer"
+                          >
+                            تأكيد الحذف
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteContactId(null)}
+                            className="h-10 text-xs font-semibold border border-[#CBD5E1] dark:border-[#2B4C8C] bg-white dark:bg-[#132B52] text-[#0F172A] dark:text-white rounded-lg cursor-pointer"
+                          >
+                            تراجع
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            onClick={() => startEditingContact(contact)}
+                            className="h-10 inline-flex items-center justify-center gap-1.5 text-xs font-semibold border border-[#CBD5E1] dark:border-[#2B4C8C] bg-[#F8FAFC] dark:bg-[#132B52] text-[#1E3A8A] dark:text-[#93C5FD] hover:bg-[#EFF6FF] dark:hover:bg-[#1E3A8A] rounded-lg cursor-pointer"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                            <span>تعديل</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteContactId(contact.id)}
+                            className="h-10 inline-flex items-center justify-center gap-1.5 text-xs font-semibold border border-[#FECACA] dark:border-[#DC2626]/40 bg-[#FEF2F2] dark:bg-[#450A0A]/50 text-[#DC2626] dark:text-[#FCA5A5] hover:bg-[#FEE2E2] dark:hover:bg-[#7F1D1D]/50 rounded-lg cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>حذف الرقم</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
                   </div>
                 );
               })}

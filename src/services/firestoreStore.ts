@@ -20,7 +20,10 @@ import type {
   OrderStatus,
   Product,
   ProductPayload,
+  StoreContact,
+  StoreContactPayload,
 } from '../types';
+import { DEFAULT_STORE_CONTACTS, normalizePhoneInput } from '../utils/format';
 
 const ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
 const SAFE_IMAGE_PATTERN = /^(https?:\/\/|\/src\/assets\/images\/|\/uploads\/).*/;
@@ -173,6 +176,75 @@ export function subscribeOrders(
   );
 }
 
+export function subscribeContacts(
+  onData: (contacts: StoreContact[]) => void,
+  onError?: (err: unknown) => void
+): Unsubscribe {
+  const path = 'contacts';
+  const q = query(collection(db, path), orderBy('sortOrder', 'asc'));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const items: StoreContact[] = snapshot.docs.map((d) => {
+        const data = d.data();
+        return {
+          id: typeof data.id === 'string' ? data.id : d.id,
+          label: typeof data.label === 'string' ? data.label : '',
+          description: typeof data.description === 'string' ? data.description : '',
+          phone: typeof data.phone === 'string' ? data.phone : '',
+          enableCall: Boolean(data.enableCall),
+          enableWhatsapp: Boolean(data.enableWhatsapp),
+          showFloating: Boolean(data.showFloating),
+          isPrimarySales: Boolean(data.isPrimarySales),
+          sortOrder: Number.isFinite(Number(data.sortOrder))
+            ? Math.max(0, Math.floor(Number(data.sortOrder)))
+            : 0,
+          createdAt: timestampToIso(data.createdAt),
+          updatedAt: timestampToIso(data.updatedAt),
+        };
+      });
+      items.sort((a, b) => a.sortOrder - b.sortOrder || a.createdAt.localeCompare(b.createdAt));
+      onData(items);
+    },
+    (error) => {
+      if (onError) onError(error);
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch {
+        // Error already logged with structured context
+      }
+    }
+  );
+}
+
+export function subscribePublicSettings(
+  onData: (settings: { contactsInitialized: boolean }) => void,
+  onError?: (err: unknown) => void
+): Unsubscribe {
+  const path = 'settings/public';
+  return onSnapshot(
+    doc(db, 'settings', 'public'),
+    (snapshot) => {
+      if (!snapshot.exists()) {
+        onData({ contactsInitialized: false });
+        return;
+      }
+      const data = snapshot.data();
+      onData({
+        contactsInitialized: Boolean(data?.contactsInitialized),
+      });
+    },
+    (error) => {
+      if (onError) onError(error);
+      try {
+        handleFirestoreError(error, OperationType.GET, path);
+      } catch {
+        // Error already logged with structured context
+      }
+    }
+  );
+}
+
 export async function createCategory(name: string): Promise<CategoryItem> {
   const cleanName = sanitizeText(name, 60);
   if (cleanName.length < 2) {
@@ -189,6 +261,28 @@ export async function createCategory(name: string): Promise<CategoryItem> {
     return { id, name: cleanName, createdAt: new Date().toISOString() };
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateCategoryDoc(
+  categoryId: string,
+  name: string
+): Promise<void> {
+  const id = sanitizeText(categoryId, 64);
+  if (!isValidDocId(id)) {
+    throw new Error('معرّف التصنيف غير صالح.');
+  }
+  const cleanName = sanitizeText(name, 60);
+  if (cleanName.length < 2) {
+    throw new Error('اسم التصنيف يجب أن يكون حرفين على الأقل.');
+  }
+  const path = `categories/${id}`;
+  try {
+    await updateDoc(doc(db, 'categories', id), {
+      name: cleanName,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 
@@ -528,3 +622,267 @@ export async function importCatalogToFirestore(
     handleFirestoreError(error, OperationType.WRITE, 'products');
   }
 }
+
+const PHONE_RULE_PATTERN = /^[0-9+()\s-]+$/;
+
+function normalizeContactPayload(payload: StoreContactPayload): StoreContactPayload {
+  const label = sanitizeText(payload.label, 60);
+  const description = sanitizeText(payload.description, 180);
+  const phone = normalizePhoneInput(payload.phone);
+  const digits = phone.replace(/\D/g, '');
+  const enableCall = Boolean(payload.enableCall);
+  const enableWhatsapp = Boolean(payload.enableWhatsapp);
+  const showFloating = Boolean(payload.showFloating);
+  const isPrimarySales = Boolean(payload.isPrimarySales);
+  const sortOrder = Math.max(0, Math.min(1000, Math.floor(Number(payload.sortOrder) || 0)));
+
+  if (label.length < 2) {
+    throw new Error('اسم القسم أو التسمية يجب أن يكون حرفين على الأقل.');
+  }
+  if (phone.length < 5 || digits.length < 5 || !PHONE_RULE_PATTERN.test(phone)) {
+    throw new Error('يرجى إدخال رقم هاتف صحيح (٥ أرقام على الأقل).');
+  }
+  if (!enableCall && !enableWhatsapp) {
+    throw new Error('يجب تفعيل خيار واحد على الأقل (الاتصال الهاتفي أو الواتساب).');
+  }
+
+  return {
+    label,
+    description,
+    phone,
+    enableCall,
+    enableWhatsapp,
+    showFloating,
+    isPrimarySales,
+    sortOrder,
+  };
+}
+
+export async function createContactDoc(
+  payload: StoreContactPayload,
+  context: { existingContacts: StoreContact[]; contactsInitialized: boolean }
+): Promise<StoreContact> {
+  const clean = normalizeContactPayload(payload);
+  const id = `cnt-${crypto.randomUUID().slice(0, 8)}`;
+  const path = `contacts/${id}`;
+  const nowIso = new Date().toISOString();
+
+  try {
+    const batch = writeBatch(db);
+    const shouldSeedDefaults =
+      !context.contactsInitialized && context.existingContacts.length === 0;
+
+    if (shouldSeedDefaults) {
+      for (const def of DEFAULT_STORE_CONTACTS) {
+        batch.set(doc(db, 'contacts', def.id), {
+          id: def.id,
+          label: def.label,
+          description: def.description,
+          phone: def.phone,
+          enableCall: def.enableCall,
+          enableWhatsapp: def.enableWhatsapp,
+          showFloating: def.showFloating,
+          isPrimarySales: clean.isPrimarySales ? false : def.isPrimarySales,
+          sortOrder: def.sortOrder,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } else if (clean.isPrimarySales) {
+      for (const existing of context.existingContacts) {
+        if (existing.isPrimarySales) {
+          batch.update(doc(db, 'contacts', existing.id), {
+            isPrimarySales: false,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+    }
+
+    batch.set(doc(db, 'settings', 'public'), {
+      contactsInitialized: true,
+      updatedAt: serverTimestamp(),
+    });
+
+    batch.set(doc(db, 'contacts', id), {
+      id,
+      ...clean,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    await batch.commit();
+    return {
+      id,
+      ...clean,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateContactDoc(
+  contactId: string,
+  payload: StoreContactPayload,
+  context: { existingContacts: StoreContact[]; contactsInitialized: boolean }
+): Promise<void> {
+  const id = sanitizeText(contactId, 64);
+  if (!isValidDocId(id)) {
+    throw new Error('معرّف رقم التواصل غير صالح.');
+  }
+  const clean = normalizeContactPayload(payload);
+  const path = `contacts/${id}`;
+
+  try {
+    const batch = writeBatch(db);
+    const shouldSeedDefaults =
+      !context.contactsInitialized && context.existingContacts.length === 0;
+
+    if (shouldSeedDefaults) {
+      let matched = false;
+      for (const def of DEFAULT_STORE_CONTACTS) {
+        if (def.id === id) {
+          matched = true;
+          batch.set(doc(db, 'contacts', id), {
+            id,
+            ...clean,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          batch.set(doc(db, 'contacts', def.id), {
+            id: def.id,
+            label: def.label,
+            description: def.description,
+            phone: def.phone,
+            enableCall: def.enableCall,
+            enableWhatsapp: def.enableWhatsapp,
+            showFloating: def.showFloating,
+            isPrimarySales: clean.isPrimarySales ? false : def.isPrimarySales,
+            sortOrder: def.sortOrder,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+      if (!matched) {
+        batch.set(doc(db, 'contacts', id), {
+          id,
+          ...clean,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } else {
+      if (clean.isPrimarySales) {
+        for (const existing of context.existingContacts) {
+          if (existing.id !== id && existing.isPrimarySales) {
+            batch.update(doc(db, 'contacts', existing.id), {
+              isPrimarySales: false,
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+      }
+      batch.update(doc(db, 'contacts', id), {
+        ...clean,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    batch.set(doc(db, 'settings', 'public'), {
+      contactsInitialized: true,
+      updatedAt: serverTimestamp(),
+    });
+
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteContactDoc(
+  contactId: string,
+  context: { existingContacts: StoreContact[]; contactsInitialized: boolean }
+): Promise<void> {
+  const id = sanitizeText(contactId, 64);
+  if (!isValidDocId(id)) {
+    throw new Error('معرّف رقم التواصل غير صالح.');
+  }
+  const path = `contacts/${id}`;
+
+  try {
+    const batch = writeBatch(db);
+    const shouldSeedOthers =
+      !context.contactsInitialized && context.existingContacts.length === 0;
+
+    if (shouldSeedOthers) {
+      for (const def of DEFAULT_STORE_CONTACTS) {
+        if (def.id === id) continue;
+        batch.set(doc(db, 'contacts', def.id), {
+          id: def.id,
+          label: def.label,
+          description: def.description,
+          phone: def.phone,
+          enableCall: def.enableCall,
+          enableWhatsapp: def.enableWhatsapp,
+          showFloating: def.showFloating,
+          isPrimarySales: def.isPrimarySales,
+          sortOrder: def.sortOrder,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } else {
+      batch.delete(doc(db, 'contacts', id));
+    }
+
+    batch.set(doc(db, 'settings', 'public'), {
+      contactsInitialized: true,
+      updatedAt: serverTimestamp(),
+    });
+
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function restoreDefaultContactsBatch(
+  existingContacts: StoreContact[]
+): Promise<void> {
+  try {
+    const batch = writeBatch(db);
+    const defaultIds = new Set(DEFAULT_STORE_CONTACTS.map((d) => d.id));
+    for (const existing of existingContacts) {
+      if (!defaultIds.has(existing.id) && isValidDocId(existing.id)) {
+        batch.delete(doc(db, 'contacts', existing.id));
+      }
+    }
+    for (const def of DEFAULT_STORE_CONTACTS) {
+      batch.set(doc(db, 'contacts', def.id), {
+        id: def.id,
+        label: def.label,
+        description: def.description,
+        phone: def.phone,
+        enableCall: def.enableCall,
+        enableWhatsapp: def.enableWhatsapp,
+        showFloating: def.showFloating,
+        isPrimarySales: def.isPrimarySales,
+        sortOrder: def.sortOrder,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    batch.set(doc(db, 'settings', 'public'), {
+      contactsInitialized: true,
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'contacts');
+  }
+}
+

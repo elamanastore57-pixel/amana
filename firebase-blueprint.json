@@ -199,6 +199,85 @@
         }
       },
       "required": ["email", "createdAt"]
+    },
+    "StoreContact": {
+      "title": "StoreContact",
+      "description": "Store phone and WhatsApp contact channel managed by admin, including floating watermark visibility",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 60
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 180
+        },
+        "phone": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 24,
+          "pattern": "^[0-9+()\\s-]+$"
+        },
+        "enableCall": {
+          "type": "boolean"
+        },
+        "enableWhatsapp": {
+          "type": "boolean"
+        },
+        "showFloating": {
+          "type": "boolean"
+        },
+        "isPrimarySales": {
+          "type": "boolean"
+        },
+        "sortOrder": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "description",
+        "phone",
+        "enableCall",
+        "enableWhatsapp",
+        "showFloating",
+        "isPrimarySales",
+        "sortOrder",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StoreSettings": {
+      "title": "StoreSettings",
+      "description": "Public store configuration flags managed by admin",
+      "type": "object",
+      "properties": {
+        "contactsInitialized": {
+          "type": "boolean"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["contactsInitialized", "updatedAt"]
     }
   },
   "firestore": {
@@ -209,6 +288,14 @@
     "/products/{productId}": {
       "schema": { "$ref": "#/entities/Product" },
       "description": "Public storefront product catalog managed exclusively by admin"
+    },
+    "/contacts/{contactId}": {
+      "schema": { "$ref": "#/entities/StoreContact" },
+      "description": "Public storefront phone/WhatsApp contact channels and floating button flags managed exclusively by admin"
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/StoreSettings" },
+      "description": "Public store settings document (/settings/public) managed exclusively by admin"
     },
     "/orders/{orderId}": {
       "schema": { "$ref": "#/entities/Order" },

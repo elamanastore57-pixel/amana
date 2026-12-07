@@ -693,51 +693,76 @@ async function startServer(): Promise<void> {
     return `${proto}://${host}`;
   };
 
-  // SEO: robots.txt
+  // SEO & GEO: robots.txt
   app.get('/robots.txt', (req: Request, res: Response) => {
     const baseUrl = getBaseUrl(req);
     res.type('text/plain; charset=utf-8').send(
-      `User-agent: *\nAllow: /\nDisallow: /api/\nSitemap: ${baseUrl}/sitemap.xml\n`
+      [
+        'User-agent: *',
+        'Allow: /',
+        'Disallow: /api/',
+        '',
+        'User-agent: OAI-SearchBot',
+        'Allow: /',
+        'User-agent: ChatGPT-User',
+        'Allow: /',
+        'User-agent: GPTBot',
+        'Allow: /',
+        'User-agent: PerplexityBot',
+        'Allow: /',
+        'User-agent: ClaudeBot',
+        'Allow: /',
+        'User-agent: Google-Extended',
+        'Allow: /',
+        'User-agent: Applebot-Extended',
+        'Allow: /',
+        '',
+        `Sitemap: ${baseUrl}/sitemap.xml`,
+        `# AI Knowledge Index: ${baseUrl}/llms.txt`,
+      ].join('\n')
     );
   });
 
-  // SEO: sitemap.xml
-  app.get('/sitemap.xml', (req: Request, res: Response) => {
-    const baseUrl = getBaseUrl(req);
-    const today = new Date().toISOString().slice(0, 10);
-    const xml = `<?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-  <url>
-    <loc>${baseUrl}/</loc>
-    <lastmod>${today}</lastmod>
-    <changefreq>daily</changefreq>
-    <priority>1.0</priority>
-  </url>
-</urlset>`;
-    res.type('application/xml; charset=utf-8').send(xml);
+  // SEO: dynamic sitemap.xml (uses Vercel serverless handler logic against live Firestore)
+  app.get('/sitemap.xml', async (req: Request, res: Response) => {
+    try {
+      const { default: sitemapHandler } = await import('./api/sitemap.ts');
+      await sitemapHandler(req, res);
+    } catch {
+      const baseUrl = getBaseUrl(req);
+      const today = new Date().toISOString().slice(0, 10);
+      res.type('application/xml; charset=utf-8').send(
+        `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n  <url>\n    <loc>${baseUrl}/</loc>\n    <lastmod>${today}</lastmod>\n    <changefreq>daily</changefreq>\n    <priority>1.0</priority>\n  </url>\n</urlset>`
+      );
+    }
   });
 
-  // GEO (Generative Engine Optimization): llms.txt
-  app.get('/llms.txt', (req: Request, res: Response) => {
-    const baseUrl = getBaseUrl(req);
-    const products = listProducts();
-    const lines = [
-      '# الأمانة للأدوات الكهربائية والإضاءة الحديثة',
-      '',
-      '> متجر متخصص في الإضاءة المعمارية الحديثة والأدوات الكهربائية الاحترافية في مصر.',
-      '',
-      `- الموقع: ${baseUrl}/`,
-      '- الهاتف وواتساب: +201098454444 (01098454444)',
-      '- العملة: الجنيه المصري (EGP)',
-      '- التوصيل: شحن لجميع المحافظات والدفع عند الاستلام (مصاريف الشحن 60 ج.م)',
-      '',
-      '## المنتجات المتاحة حالياً',
-      ...products.map((p) => {
-        const status = p.markedOutOfStock || p.stock <= 0 ? 'الكمية منتهية' : `متوفر (${p.stock})`;
-        return `- ${p.name} (${p.sku}) — ${p.price} ج.م — ${status}${p.specs ? ` — ${p.specs}` : ''}`;
-      }),
-    ];
-    res.type('text/plain; charset=utf-8').send(lines.join('\n'));
+  // GEO (Generative Engine Optimization): live llms.txt & llms-full.txt
+  app.get(['/llms.txt', '/llms-full.txt'], async (req: Request, res: Response) => {
+    try {
+      const { default: llmsHandler } = await import('./api/llms.ts');
+      await llmsHandler(req, res);
+    } catch {
+      const baseUrl = getBaseUrl(req);
+      const products = listProducts();
+      const lines = [
+        '# الأمانة للأدوات الكهربائية والإضاءة الحديثة',
+        '',
+        '> متجر متخصص في الإضاءة المعمارية الحديثة والأدوات الكهربائية الاحترافية في مصر.',
+        '',
+        `- الموقع: ${baseUrl}/`,
+        '- المبيعات وواتساب: +201063464342 (01063464342)',
+        '- العملة: الجنيه المصري (EGP)',
+        '- التوصيل: شحن لجميع المحافظات والدفع عند الاستلام (مصاريف الشحن 60 ج.م)',
+        '',
+        '## المنتجات المتاحة حالياً',
+        ...products.map((p) => {
+          const status = p.markedOutOfStock || p.stock <= 0 ? 'الكمية منتهية' : `متوفر (${p.stock})`;
+          return `- ${p.name} (${p.sku}) — ${p.price} ج.م — ${status}${p.specs ? ` — ${p.specs}` : ''}`;
+        }),
+      ];
+      res.type('text/plain; charset=utf-8').send(lines.join('\n'));
+    }
   });
 
   // Serve uploaded product images safely
