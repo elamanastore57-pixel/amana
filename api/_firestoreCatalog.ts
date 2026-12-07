@@ -138,7 +138,7 @@ export function getOriginFromRequest(req: HttpReqLike): string {
   const rawHost = headers['x-forwarded-host'] ?? headers.host;
   const host =
     (Array.isArray(rawHost) ? rawHost[0] : rawHost)?.split(',')[0]?.trim() ||
-    'alamana-store.vercel.app';
+    'amana-wheat-phi.vercel.app';
   const defaultProto =
     host.startsWith('localhost') || host.startsWith('127.0.0.1') ? 'http' : 'https';
   const proto =

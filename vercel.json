@@ -18,7 +18,7 @@
       "destination": "/api/robots"
     },
     {
-      "source": "/((?!api/|sitemap\\.xml|llms\\.txt|llms-full\\.txt|robots\\.txt|favicon\\.svg|assets/).*)",
+      "source": "/((?!api/|sitemap\\.xml|llms\\.txt|llms-full\\.txt|robots\\.txt|favicon\\.svg|assets/|src/assets/).*)",
       "destination": "/index.html"
     }
   ],
