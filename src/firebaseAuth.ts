@@ -1,9 +1,13 @@
 import {
   GoogleAuthProvider,
+  createUserWithEmailAndPassword,
   getAuth,
   onAuthStateChanged,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
+  updateProfile,
   type User,
 } from 'firebase/auth';
 import { app, setCurrentAuthSnapshot } from './firebase';
@@ -16,4 +20,13 @@ onAuthStateChanged(auth, (user) => {
   setCurrentAuthSnapshot(user);
 });
 
-export { onAuthStateChanged, signInWithPopup, signOut, type User };
+export {
+  createUserWithEmailAndPassword,
+  onAuthStateChanged,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signOut,
+  updateProfile,
+  type User,
+};

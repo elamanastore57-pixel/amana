@@ -5,6 +5,7 @@ import {
   formatPrice,
   getCategoryName,
   isProductOutOfStock,
+  resolveProductPricing,
   toWhatsappUrl,
 } from '../utils/format';
 import { ProductImage } from './ProductImage';
@@ -14,8 +15,15 @@ interface ProductDetailModalProps {
   categories: CategoryItem[];
   primaryContact: StoreContact | null;
   inCartQty: number;
+  isApprovedMerchant: boolean;
   onClose: () => void;
   onAddToCart: (product: Product, quantity: number) => void;
+}
+
+function normalizeDigits(value: string): string {
+  return value
+    .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)));
 }
 
 export function ProductDetailModal({
@@ -23,12 +31,16 @@ export function ProductDetailModal({
   categories,
   primaryContact,
   inCartQty,
+  isApprovedMerchant,
   onClose,
   onAddToCart,
 }: ProductDetailModalProps) {
   const [qty, setQty] = useState(1);
+  const [qtyDraft, setQtyDraft] = useState('1');
 
   if (!product) return null;
+
+  const pricing = resolveProductPricing(product, isApprovedMerchant);
 
   const outOfStock = isProductOutOfStock(product);
   const maxAddable = Math.max(0, product.stock - inCartQty);
@@ -97,10 +109,27 @@ export function ProductDetailModal({
               {product.name}
             </h2>
 
-            <div className="flex flex-wrap items-baseline gap-4 mb-5">
+            <div className="flex flex-wrap items-baseline gap-3 mb-5">
               <span className="text-2xl font-bold font-mono tabular-nums text-[#1E3A8A] dark:text-[#93C5FD]">
-                {formatPrice(product.price)}
+                {formatPrice(pricing.finalPrice)}
               </span>
+
+              {pricing.hasDiscount && (
+                <>
+                  <span className="text-sm font-mono tabular-nums text-[#94A3B8] line-through">
+                    {formatPrice(pricing.basePrice)}
+                  </span>
+                  <span className="px-2 py-0.5 rounded bg-[#DC2626] text-white text-xs font-bold">
+                    خصم {pricing.discountPercent}%
+                  </span>
+                </>
+              )}
+
+              {pricing.isMerchantTier && (
+                <span className="px-2 py-0.5 rounded bg-[#DCFCE7] dark:bg-[#14532D] text-[#15803D] dark:text-[#86EFAC] text-xs font-bold">
+                  سعر التاجر المعتمد
+                </span>
+              )}
 
               {outOfStock ? (
                 <span className="inline-flex items-center gap-1.5 text-sm font-bold text-[#DC2626] dark:text-[#F87171]">
@@ -138,22 +167,62 @@ export function ProductDetailModal({
                 <span className="text-sm font-semibold text-[#334155] dark:text-[#E2E8F0]">
                   الكمية المطلوبة
                 </span>
-                <div className="inline-flex items-center border border-[#CBD5E1] dark:border-[#2B4C8C] rounded-lg bg-[#F8FAFC] dark:bg-[#132B52]">
+                <div className="inline-flex items-center border border-[#CBD5E1] dark:border-[#2B4C8C] rounded-lg bg-[#F8FAFC] dark:bg-[#132B52] overflow-hidden">
                   <button
                     type="button"
-                    onClick={() => setQty((q) => Math.max(1, q - 1))}
-                    className="w-10 h-10 flex items-center justify-center text-[#0F172A] dark:text-white hover:bg-[#E2E8F0] dark:hover:bg-[#1E3A8A] rounded-r-lg cursor-pointer"
+                    onClick={() => {
+                      const next = Math.max(1, qty - 1);
+                      setQty(next);
+                      setQtyDraft(String(next));
+                    }}
+                    className="w-10 h-10 flex items-center justify-center text-[#0F172A] dark:text-white hover:bg-[#E2E8F0] dark:hover:bg-[#1E3A8A] cursor-pointer"
                     aria-label="تقليل الكمية"
                   >
                     <Minus className="w-4 h-4" />
                   </button>
-                  <span className="w-10 text-center text-sm font-mono tabular-nums font-bold dark:text-white">
-                    {Math.min(qty, maxAddable)}
-                  </span>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    pattern="[0-9]*"
+                    value={qtyDraft}
+                    aria-label="الكمية المطلوبة"
+                    onFocus={(e) => e.currentTarget.select()}
+                    onChange={(e) => {
+                      const digitsOnly = normalizeDigits(e.target.value).replace(/\D/g, '');
+                      if (!digitsOnly) {
+                        setQtyDraft('');
+                        return;
+                      }
+                      const parsed = parseInt(digitsOnly, 10);
+                      if (!Number.isFinite(parsed) || parsed === 0) {
+                        setQtyDraft('');
+                        return;
+                      }
+                      const clamped = Math.min(maxAddable, parsed);
+                      setQty(clamped);
+                      setQtyDraft(String(clamped));
+                    }}
+                    onBlur={() => {
+                      const clamped = Math.max(1, Math.min(maxAddable, qty));
+                      setQty(clamped);
+                      setQtyDraft(String(clamped));
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        e.currentTarget.blur();
+                      }
+                    }}
+                    className="w-12 h-10 text-center text-sm font-mono tabular-nums font-bold text-[#0F172A] dark:text-white bg-transparent border-x border-[#CBD5E1] dark:border-[#2B4C8C] focus:outline-none focus:bg-white dark:focus:bg-[#0F2444]"
+                  />
                   <button
                     type="button"
-                    onClick={() => setQty((q) => Math.min(maxAddable, q + 1))}
-                    className="w-10 h-10 flex items-center justify-center text-[#0F172A] dark:text-white hover:bg-[#E2E8F0] dark:hover:bg-[#1E3A8A] rounded-l-lg cursor-pointer"
+                    onClick={() => {
+                      const next = Math.min(maxAddable, qty + 1);
+                      setQty(next);
+                      setQtyDraft(String(next));
+                    }}
+                    className="w-10 h-10 flex items-center justify-center text-[#0F172A] dark:text-white hover:bg-[#E2E8F0] dark:hover:bg-[#1E3A8A] cursor-pointer"
                     aria-label="زيادة الكمية"
                   >
                     <Plus className="w-4 h-4" />

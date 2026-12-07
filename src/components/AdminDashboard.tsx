@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
+  Briefcase,
   CheckCircle2,
   Database,
   Edit3,
@@ -9,6 +10,7 @@ import {
   LogOut,
   MessageCircle,
   Minus,
+  Percent,
   Phone,
   Plus,
   RotateCcw,
@@ -16,10 +18,15 @@ import {
   Sparkles,
   Star,
   Trash2,
+  UserCheck,
+  UserX,
+  Users,
 } from 'lucide-react';
 import { ADMIN_EMAIL } from '../firebase';
 import { auth, googleProvider, signInWithPopup, signOut } from '../firebaseAuth';
 import {
+  adminUpdateUserRole,
+  applyBulkDiscountsBatch,
   clearAllProductsBatch,
   createCategory,
   createContactDoc,
@@ -28,6 +35,7 @@ import {
   deleteProductDoc,
   importCatalogToFirestore,
   restoreDefaultContactsBatch,
+  subscribeAllUsersForAdmin,
   subscribeOrders,
   updateCategoryDoc,
   updateContactDoc,
@@ -37,13 +45,22 @@ import {
 import {
   ORDER_STATUS_LABELS,
   type CategoryItem,
+  type MerchantStatus,
   type Order,
   type OrderStatus,
   type Product,
   type StoreContact,
   type StoreContactPayload,
+  type UserProfile,
+  type UserRole,
 } from '../types';
-import { formatPrice, getCategoryName, isProductOutOfStock } from '../utils/format';
+import {
+  clampDiscountPercent,
+  formatPrice,
+  getCategoryName,
+  isProductOutOfStock,
+  resolveProductPricing,
+} from '../utils/format';
 import { ProductFormModal } from './ProductFormModal';
 import { ProductImage } from './ProductImage';
 
@@ -117,9 +134,9 @@ export function AdminDashboard({
   const [authError, setAuthError] = useState('');
   const [authBusy, setAuthBusy] = useState(false);
 
-  const [activeTab, setActiveTab] = useState<'inventory' | 'categories' | 'contacts' | 'orders'>(
-    'inventory'
-  );
+  const [activeTab, setActiveTab] = useState<
+    'inventory' | 'categories' | 'contacts' | 'orders' | 'users'
+  >('inventory');
   const [searchQuery, setSearchQuery] = useState('');
   const [stockFilter, setStockFilter] = useState<'all' | 'in-stock' | 'out-of-stock'>('all');
 
@@ -131,6 +148,11 @@ export function AdminDashboard({
   const [importing, setImporting] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [actionMessage, setActionMessage] = useState('');
+
+  // Bulk discounts panel state
+  const [bulkCustomerDiscount, setBulkCustomerDiscount] = useState('');
+  const [bulkMerchantDiscount, setBulkMerchantDiscount] = useState('');
+  const [bulkDiscountBusy, setBulkDiscountBusy] = useState(false);
 
   // Dynamic category creation, renaming & deletion state
   const [newCategoryName, setNewCategoryName] = useState('');
@@ -156,6 +178,14 @@ export function AdminDashboard({
   const [orders, setOrders] = useState<Order[]>([]);
   const [ordersLoading, setOrdersLoading] = useState(false);
 
+  // Registered customers & merchants management state
+  const [users, setUsers] = useState<UserProfile[]>([]);
+  const [usersLoading, setUsersLoading] = useState(false);
+  const [userFilter, setUserFilter] = useState<
+    'all' | 'pending' | 'merchants' | 'customers'
+  >('all');
+  const [userBusyUid, setUserBusyUid] = useState<string | null>(null);
+
   useEffect(() => {
     if (!authReady || !isAdminAuthenticated || activeTab !== 'orders') return;
     setOrdersLoading(true);
@@ -172,6 +202,21 @@ export function AdminDashboard({
     return () => unsub();
   }, [authReady, isAdminAuthenticated, activeTab]);
 
+  useEffect(() => {
+    if (!authReady || !isAdminAuthenticated) return;
+    setUsersLoading(true);
+    const unsub = subscribeAllUsersForAdmin(
+      (list) => {
+        setUsers(list);
+        setUsersLoading(false);
+      },
+      () => {
+        setUsersLoading(false);
+      }
+    );
+    return () => unsub();
+  }, [authReady, isAdminAuthenticated]);
+
   const stats = useMemo(() => {
     const outCount = products.filter((p) => isProductOutOfStock(p)).length;
     const inStockCount = products.length - outCount;
@@ -182,6 +227,22 @@ export function AdminDashboard({
       categoriesCount: categories.length,
     };
   }, [products, categories]);
+
+  const pendingMerchantsCount = useMemo(
+    () => users.filter((u) => u.merchantStatus === 'pending').length,
+    [users]
+  );
+
+  const filteredUsers = useMemo(() => {
+    return users.filter((u) => {
+      if (userFilter === 'pending') return u.merchantStatus === 'pending';
+      if (userFilter === 'merchants') {
+        return u.role === 'merchant' && u.merchantStatus === 'approved';
+      }
+      if (userFilter === 'customers') return u.role === 'customer';
+      return true;
+    });
+  }, [users, userFilter]);
 
   const filteredProducts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -197,6 +258,55 @@ export function AdminDashboard({
       );
     });
   }, [products, categories, searchQuery, stockFilter]);
+
+  const handleApplyBulkDiscounts = async (e: FormEvent) => {
+    e.preventDefault();
+    if (products.length === 0) return;
+    const hasCust = bulkCustomerDiscount.trim() !== '';
+    const hasMerch = bulkMerchantDiscount.trim() !== '';
+    if (!hasCust && !hasMerch) {
+      setActionMessage('اكتب نسبة خصم واحدة على الأقل (للعملاء أو للتجار) لتطبيقها.');
+      return;
+    }
+
+    setBulkDiscountBusy(true);
+    setActionMessage('');
+    try {
+      const count = await applyBulkDiscountsBatch(products, {
+        customerDiscountPercent: hasCust
+          ? clampDiscountPercent(bulkCustomerDiscount)
+          : undefined,
+        merchantDiscountPercent: hasMerch
+          ? clampDiscountPercent(bulkMerchantDiscount)
+          : undefined,
+      });
+      setActionMessage(`تم تحديث نسب الخصم على ${count} منتج في المتجر بنجاح.`);
+      setBulkCustomerDiscount('');
+      setBulkMerchantDiscount('');
+    } catch {
+      setActionMessage('تعذر تطبيق الخصم الجماعي. تأكد من صلاحيات قواعد Firestore.');
+    } finally {
+      setBulkDiscountBusy(false);
+    }
+  };
+
+  const handleUpdateUserTier = async (
+    user: UserProfile,
+    role: UserRole,
+    merchantStatus: MerchantStatus,
+    successText: string
+  ) => {
+    setUserBusyUid(user.uid);
+    setActionMessage('');
+    try {
+      await adminUpdateUserRole(user.uid, role, merchantStatus);
+      setActionMessage(successText);
+    } catch {
+      setActionMessage('تعذر تحديث حالة الحساب. تأكد من نشر قواعد Firestore المحدثة.');
+    } finally {
+      setUserBusyUid(null);
+    }
+  };
 
   const handleGoogleLogin = async () => {
     setAuthError('');
@@ -759,6 +869,23 @@ export function AdminDashboard({
           >
             الطلبات
           </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('users')}
+            className={`h-10 px-3 sm:px-4 text-xs sm:text-sm font-semibold rounded-lg transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer ${
+              activeTab === 'users'
+                ? 'bg-[#DC2626] text-white'
+                : 'bg-white dark:bg-[#0F2444] text-[#0F172A] dark:text-[#E2E8F0] border border-[#CBD5E1] dark:border-[#1E3A8A] hover:bg-[#EFF6FF] dark:hover:bg-[#132B52]'
+            }`}
+          >
+            <Users className="w-4 h-4 shrink-0" />
+            <span>التجار والحسابات ({users.length})</span>
+            {pendingMerchantsCount > 0 && (
+              <span className="px-1.5 py-0.5 rounded-md bg-[#FDE047] text-[#0F172A] text-[10px] font-bold">
+                {pendingMerchantsCount}
+              </span>
+            )}
+          </button>
         </div>
 
         {actionMessage && (
@@ -845,6 +972,47 @@ export function AdminDashboard({
             )}
           </div>
 
+          {products.length > 0 && (
+            <form
+              onSubmit={handleApplyBulkDiscounts}
+              className="bg-white dark:bg-[#0F2444] border border-[#CBD5E1] dark:border-[#1E3A8A] rounded-xl p-4 flex flex-col lg:flex-row lg:items-end justify-between gap-3"
+            >
+              <div className="flex items-center gap-2 text-xs font-bold text-[#1E3A8A] dark:text-[#93C5FD]">
+                <Percent className="w-4 h-4 text-[#DC2626] dark:text-[#FCA5A5] shrink-0" />
+                <span>خصم سريع على جميع المنتجات ({products.length}):</span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 flex-1 lg:max-w-2xl">
+                <input
+                  type="number"
+                  min="0"
+                  max="95"
+                  step="0.5"
+                  value={bulkCustomerDiscount}
+                  onChange={(e) => setBulkCustomerDiscount(e.target.value)}
+                  placeholder="خصم العادي % (مثال: 10)"
+                  className="h-10 px-3 text-xs font-mono text-[#0F172A] dark:text-white border border-[#CBD5E1] dark:border-[#2B4C8C] rounded-lg bg-[#F8FAFC] dark:bg-[#132B52]"
+                />
+                <input
+                  type="number"
+                  min="0"
+                  max="95"
+                  step="0.5"
+                  value={bulkMerchantDiscount}
+                  onChange={(e) => setBulkMerchantDiscount(e.target.value)}
+                  placeholder="خصم التجار % (مثال: 20)"
+                  className="h-10 px-3 text-xs font-mono text-[#0F172A] dark:text-white border border-[#CBD5E1] dark:border-[#2B4C8C] rounded-lg bg-[#F8FAFC] dark:bg-[#132B52]"
+                />
+                <button
+                  type="submit"
+                  disabled={bulkDiscountBusy}
+                  className="h-10 px-4 bg-[#1E3A8A] text-white text-xs font-bold rounded-lg hover:bg-[#DC2626] disabled:opacity-60 transition-colors cursor-pointer"
+                >
+                  {bulkDiscountBusy ? 'جاري التطبيق...' : 'تطبيق الخصم للكل'}
+                </button>
+              </div>
+            </form>
+          )}
+
           {filteredProducts.length === 0 ? (
             <div className="bg-white dark:bg-[#0F2444] border border-[#CBD5E1] dark:border-[#1E3A8A] rounded-xl p-10 text-center space-y-3">
               <p className="text-base font-semibold text-[#0F172A] dark:text-white">
@@ -893,10 +1061,27 @@ export function AdminDashboard({
                           <h3 className="text-sm font-bold text-[#0F172A] dark:text-white mt-0.5 line-clamp-2">
                             {product.name}
                           </h3>
-                          <div className="flex items-center justify-between mt-1.5">
-                            <span className="text-sm font-bold font-mono tabular-nums text-[#1E3A8A] dark:text-[#93C5FD]">
-                              {formatPrice(product.price)}
-                            </span>
+                          <div className="flex items-start justify-between gap-2 mt-1.5">
+                            <div className="space-y-0.5 text-xs">
+                              <div className="font-mono tabular-nums font-bold text-[#1E3A8A] dark:text-[#93C5FD]">
+                                عادي:{' '}
+                                {formatPrice(resolveProductPricing(product, false).finalPrice)}
+                                {(product.customerDiscountPercent ?? 0) > 0 && (
+                                  <span className="mr-1 text-[10px] text-[#DC2626] dark:text-[#FCA5A5]">
+                                    (-{product.customerDiscountPercent}%)
+                                  </span>
+                                )}
+                              </div>
+                              <div className="font-mono tabular-nums font-semibold text-[#15803D] dark:text-[#4ADE80]">
+                                تاجر:{' '}
+                                {formatPrice(resolveProductPricing(product, true).finalPrice)}
+                                {(product.merchantDiscountPercent ?? 0) > 0 && (
+                                  <span className="mr-1 text-[10px]">
+                                    (-{product.merchantDiscountPercent}%)
+                                  </span>
+                                )}
+                              </div>
+                            </div>
                             {outOfStock ? (
                               <span className="inline-flex items-center gap-1 text-xs font-bold text-[#DC2626] dark:text-[#FCA5A5]">
                                 <AlertCircle className="w-3.5 h-3.5" />
@@ -1058,8 +1243,25 @@ export function AdminDashboard({
                               {getCategoryName(categories, product.category)}
                             </td>
 
-                            <td className="py-3.5 px-4 font-mono tabular-nums font-bold text-[#1E3A8A] dark:text-[#93C5FD] whitespace-nowrap">
-                              {formatPrice(product.price)}
+                            <td className="py-3.5 px-4 font-mono tabular-nums whitespace-nowrap">
+                              <div className="space-y-0.5 text-xs">
+                                <div className="font-bold text-[#1E3A8A] dark:text-[#93C5FD]">
+                                  عادي: {formatPrice(resolveProductPricing(product, false).finalPrice)}
+                                  {(product.customerDiscountPercent ?? 0) > 0 && (
+                                    <span className="mr-1 text-[11px] text-[#DC2626] dark:text-[#FCA5A5]">
+                                      (خصم {product.customerDiscountPercent}%)
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="font-semibold text-[#15803D] dark:text-[#4ADE80]">
+                                  تاجر: {formatPrice(resolveProductPricing(product, true).finalPrice)}
+                                  {(product.merchantDiscountPercent ?? 0) > 0 && (
+                                    <span className="mr-1 text-[11px]">
+                                      (خصم {product.merchantDiscountPercent}%)
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
                             </td>
 
                             <td className="py-3.5 px-4 whitespace-nowrap">
@@ -1632,7 +1834,7 @@ export function AdminDashboard({
             </div>
           )}
         </div>
-      ) : (
+      ) : activeTab === 'orders' ? (
         <div className="space-y-4">
           {ordersLoading ? (
             <div className="bg-white dark:bg-[#0F2444] border border-[#CBD5E1] dark:border-[#1E3A8A] rounded-xl p-8 text-center text-sm text-[#64748B] dark:text-[#94A3B8]">
@@ -1658,6 +1860,20 @@ export function AdminDashboard({
                       <span className="text-[#0F172A] dark:text-white font-semibold">{order.customerName}</span>
                       <span aria-hidden="true">·</span>
                       <span className="font-mono tabular-nums">{order.phone}</span>
+                      {order.priceTier && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span
+                            className={`px-2 py-0.5 rounded font-bold text-[10px] ${
+                              order.priceTier === 'merchant'
+                                ? 'bg-[#DCFCE7] dark:bg-[#14532D] text-[#15803D] dark:text-[#86EFAC]'
+                                : 'bg-[#EFF6FF] dark:bg-[#132B52] text-[#1E3A8A] dark:text-[#93C5FD]'
+                            }`}
+                          >
+                            {order.priceTier === 'merchant' ? 'سعر التاجر' : 'عميل عادي'}
+                          </span>
+                        </>
+                      )}
                     </div>
                     <p className="text-sm text-[#334155] dark:text-[#CBD5E1]">
                       {order.city} — {order.address}
@@ -1687,6 +1903,176 @@ export function AdminDashboard({
                   </div>
                 </div>
               ))}
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-bold text-[#0F2952] dark:text-white">
+                إدارة حسابات العملاء واعتماد التجار
+              </h2>
+              <p className="text-xs text-[#64748B] dark:text-[#94A3B8] mt-0.5">
+                التاجر المعتمد يرى أسعار وخصومات التجار تلقائياً بعد تسجيل الدخول.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-2 sm:inline-flex items-center gap-1 p-1 bg-white dark:bg-[#0F2444] rounded-lg border border-[#CBD5E1] dark:border-[#2B4C8C]">
+              {(
+                [
+                  { key: 'all', label: `الكل (${users.length})` },
+                  { key: 'pending', label: `طلبات معلقة (${pendingMerchantsCount})` },
+                  { key: 'merchants', label: 'تجار معتمدون' },
+                  { key: 'customers', label: 'عملاء عاديون' },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.key}
+                  type="button"
+                  onClick={() => setUserFilter(tab.key)}
+                  className={`h-9 px-3 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                    userFilter === tab.key
+                      ? 'bg-[#1E3A8A] dark:bg-[#DC2626] text-white'
+                      : 'text-[#475569] dark:text-[#CBD5E1] hover:text-[#0F172A] dark:hover:text-white'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {usersLoading ? (
+            <div className="bg-white dark:bg-[#0F2444] border border-[#CBD5E1] dark:border-[#1E3A8A] rounded-xl p-8 text-center text-sm text-[#64748B] dark:text-[#94A3B8]">
+              جاري تحميل الحسابات...
+            </div>
+          ) : filteredUsers.length === 0 ? (
+            <div className="bg-white dark:bg-[#0F2444] border border-[#CBD5E1] dark:border-[#1E3A8A] rounded-xl p-10 text-center text-sm text-[#64748B] dark:text-[#94A3B8]">
+              لا توجد حسابات مطابقة لهذا الفلتر حالياً.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {filteredUsers.map((u) => {
+                const isApproved = u.role === 'merchant' && u.merchantStatus === 'approved';
+                const isPending = u.merchantStatus === 'pending';
+                const isBusy = userBusyUid === u.uid;
+
+                return (
+                  <div
+                    key={u.uid}
+                    className={`bg-white dark:bg-[#0F2444] border rounded-xl p-5 flex flex-col justify-between gap-4 ${
+                      isPending
+                        ? 'border-[#F59E0B] dark:border-[#D97706]'
+                        : 'border-[#CBD5E1] dark:border-[#1E3A8A]'
+                    }`}
+                  >
+                    <div className="space-y-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <h3 className="text-base font-bold text-[#0F172A] dark:text-white flex items-center gap-1.5">
+                            {isApproved && (
+                              <Briefcase className="w-4 h-4 text-[#15803D] dark:text-[#4ADE80] shrink-0" />
+                            )}
+                            <span>{u.displayName}</span>
+                          </h3>
+                          {u.email && (
+                            <p className="text-xs font-mono text-[#64748B] dark:text-[#94A3B8]">
+                              {u.email}
+                            </p>
+                          )}
+                        </div>
+
+                        <span
+                          className={`px-2.5 py-1 rounded-md text-[11px] font-bold shrink-0 ${
+                            isApproved
+                              ? 'bg-[#DCFCE7] dark:bg-[#14532D] text-[#15803D] dark:text-[#86EFAC]'
+                              : isPending
+                              ? 'bg-[#FEF3C7] dark:bg-[#451A03] text-[#B45309] dark:text-[#FBBF24]'
+                              : u.merchantStatus === 'rejected'
+                              ? 'bg-[#FEE2E2] dark:bg-[#450A0A] text-[#DC2626] dark:text-[#FCA5A5]'
+                              : 'bg-[#EFF6FF] dark:bg-[#132B52] text-[#1E3A8A] dark:text-[#93C5FD]'
+                          }`}
+                        >
+                          {isApproved
+                            ? 'تاجر معتمد'
+                            : isPending
+                            ? 'طلب تاجر معلق'
+                            : u.merchantStatus === 'rejected'
+                            ? 'مرفوض (عميل عادي)'
+                            : 'عميل عادي'}
+                        </span>
+                      </div>
+
+                      <div className="text-xs text-[#475569] dark:text-[#CBD5E1] space-y-1">
+                        {u.companyName && <p>النشاط التجاري: {u.companyName}</p>}
+                        {u.phone && <p className="font-mono">الهاتف: {u.phone}</p>}
+                        {(u.city || u.address) && (
+                          <p>
+                            العنوان: {[u.city, u.address].filter(Boolean).join(' — ')}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 pt-3 border-t border-[#E2E8F0] dark:border-[#1E3A8A]">
+                      {!isApproved ? (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() =>
+                            handleUpdateUserTier(
+                              u,
+                              'merchant',
+                              'approved',
+                              `تم اعتماد "${u.displayName}" كتاجر وتفعيل أسعار التجار له.`
+                            )
+                          }
+                          className="h-10 inline-flex items-center justify-center gap-1.5 text-xs font-bold bg-[#15803D] text-white rounded-lg hover:bg-[#166534] disabled:opacity-60 cursor-pointer"
+                        >
+                          <UserCheck className="w-4 h-4" />
+                          <span>اعتماد كتاجر</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() =>
+                            handleUpdateUserTier(
+                              u,
+                              'customer',
+                              'none',
+                              `تم تحويل حساب "${u.displayName}" إلى عميل عادي.`
+                            )
+                          }
+                          className="h-10 inline-flex items-center justify-center gap-1.5 text-xs font-semibold border border-[#CBD5E1] dark:border-[#2B4C8C] bg-[#F8FAFC] dark:bg-[#132B52] text-[#0F172A] dark:text-white rounded-lg cursor-pointer"
+                        >
+                          <span>تحويل لعميل عادي</span>
+                        </button>
+                      )}
+
+                      {isPending && (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() =>
+                            handleUpdateUserTier(
+                              u,
+                              'customer',
+                              'rejected',
+                              `تم رفض طلب التاجر لحساب "${u.displayName}" وبقاؤه عميل عادي.`
+                            )
+                          }
+                          className="h-10 inline-flex items-center justify-center gap-1.5 text-xs font-semibold border border-[#FECACA] dark:border-[#DC2626]/40 bg-[#FEF2F2] dark:bg-[#450A0A]/50 text-[#DC2626] dark:text-[#FCA5A5] rounded-lg cursor-pointer"
+                        >
+                          <UserX className="w-4 h-4" />
+                          <span>رفض الطلب</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>

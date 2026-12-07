@@ -1,7 +1,9 @@
 import { useMemo, useState } from 'react';
 import {
   AlertCircle,
+  BadgeCheck,
   CheckCircle2,
+  Clock,
   Headphones,
   Lock,
   MessageCircle,
@@ -10,6 +12,7 @@ import {
   Search,
   ShieldCheck,
   Sparkles,
+  User,
   Zap,
 } from 'lucide-react';
 import type {
@@ -17,12 +20,14 @@ import type {
   Product,
   ProductCategory,
   StoreContact,
+  UserProfile,
 } from '../types';
 import {
   formatPrice,
   getCategoryName,
   getPrimarySalesContact,
   isProductOutOfStock,
+  resolveProductPricing,
   toTelUrl,
   toWhatsappUrl,
 } from '../utils/format';
@@ -36,11 +41,15 @@ interface StorefrontViewProps {
   loading: boolean;
   activeCategory: ProductCategory | 'all';
   searchQuery: string;
+  isApprovedMerchant: boolean;
+  userProfile: UserProfile | null;
+  isSignedIn: boolean;
   onSearchChange: (query: string) => void;
   onCategoryChange: (category: ProductCategory | 'all') => void;
   onSelectProduct: (product: Product) => void;
   onAddToCart: (product: Product) => void;
   onOpenAdmin: () => void;
+  onOpenAccount: () => void;
 }
 
 type AvailabilityFilter = 'all' | 'in-stock' | 'out-of-stock';
@@ -52,11 +61,15 @@ export function StorefrontView({
   loading,
   activeCategory,
   searchQuery,
+  isApprovedMerchant,
+  userProfile,
+  isSignedIn,
   onSearchChange,
   onCategoryChange,
   onSelectProduct,
   onAddToCart,
   onOpenAdmin,
+  onOpenAccount,
 }: StorefrontViewProps) {
   const [availability, setAvailability] = useState<AvailabilityFilter>('all');
 
@@ -228,38 +241,69 @@ export function StorefrontView({
             </div>
           </div>
 
-          {/* Category filter buttons */}
-          <div className="flex flex-wrap items-center gap-2">
-            {filterTabs.map((cat) => (
+          {/* Category filter buttons + Account Tier Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              {filterTabs.map((cat) => (
+                <button
+                  key={cat.key}
+                  type="button"
+                  onClick={() => onCategoryChange(cat.key)}
+                  className={`h-10 px-4 text-xs sm:text-sm font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    activeCategory === cat.key
+                      ? 'bg-[#DC2626] text-white border-[#DC2626]'
+                      : 'bg-white dark:bg-[#0F2444] text-[#0F172A] dark:text-[#E2E8F0] border-[#CBD5E1] dark:border-[#2B4C8C] hover:bg-[#EFF6FF] dark:hover:bg-[#1E3A8A] hover:text-[#1E3A8A] dark:hover:text-white'
+                  }`}
+                >
+                  {cat.label}
+                </button>
+              ))}
+            </div>
+
+            {isApprovedMerchant ? (
               <button
-                key={cat.key}
                 type="button"
-                onClick={() => onCategoryChange(cat.key)}
-                className={`h-10 px-4 text-xs sm:text-sm font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  activeCategory === cat.key
-                    ? 'bg-[#DC2626] text-white border-[#DC2626]'
-                    : 'bg-white dark:bg-[#0F2444] text-[#0F172A] dark:text-[#E2E8F0] border-[#CBD5E1] dark:border-[#2B4C8C] hover:bg-[#EFF6FF] dark:hover:bg-[#1E3A8A] hover:text-[#1E3A8A] dark:hover:text-white'
-                }`}
+                onClick={onOpenAccount}
+                className="inline-flex items-center gap-1.5 h-10 px-3.5 rounded-lg border border-[#86EFAC] dark:border-[#16A34A]/60 bg-[#F0FDF4] dark:bg-[#052E16]/70 text-xs font-bold text-[#15803D] dark:text-[#4ADE80] cursor-pointer"
               >
-                {cat.label}
+                <BadgeCheck className="w-4 h-4 shrink-0" />
+                <span>أسعار وخصومات التجار مفعّلة لحسابك</span>
               </button>
-            ))}
+            ) : userProfile?.merchantStatus === 'pending' ? (
+              <button
+                type="button"
+                onClick={onOpenAccount}
+                className="inline-flex items-center gap-1.5 h-10 px-3.5 rounded-lg border border-[#FDE68A] dark:border-[#D97706]/50 bg-[#FFFBEB] dark:bg-[#451A03]/50 text-xs font-semibold text-[#B45309] dark:text-[#FBBF24] cursor-pointer"
+              >
+                <Clock className="w-4 h-4 shrink-0" />
+                <span>طلب حساب التاجر قيد المراجعة</span>
+              </button>
+            ) : !isSignedIn ? (
+              <button
+                type="button"
+                onClick={onOpenAccount}
+                className="inline-flex items-center gap-1.5 h-10 px-3.5 rounded-lg border border-[#CBD5E1] dark:border-[#2B4C8C] bg-white dark:bg-[#0F2444] text-xs font-semibold text-[#1E3A8A] dark:text-[#93C5FD] hover:bg-[#EFF6FF] dark:hover:bg-[#132B52] cursor-pointer"
+              >
+                <User className="w-3.5 h-3.5 shrink-0" />
+                <span>دخول التجار والعملاء</span>
+              </button>
+            ) : null}
           </div>
         </div>
 
         {/* Product Grid */}
         {loading ? (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+          <div className="grid grid-cols-2 lg:grid-cols-3 gap-2.5 sm:gap-5 lg:gap-6">
             {[1, 2, 3, 4, 5, 6].map((idx) => (
               <div
                 key={idx}
                 className="bg-white dark:bg-[#0F2444] border border-[#CBD5E1] dark:border-[#1E3A8A] rounded-xl overflow-hidden animate-pulse"
               >
                 <div className="aspect-[4/3] bg-[#E2E8F0] dark:bg-[#132B52]" />
-                <div className="p-5 space-y-3">
-                  <div className="h-3 w-24 bg-[#E2E8F0] dark:bg-[#132B52] rounded" />
-                  <div className="h-5 w-3/4 bg-[#E2E8F0] dark:bg-[#132B52] rounded" />
-                  <div className="h-4 w-1/2 bg-[#E2E8F0] dark:bg-[#132B52] rounded" />
+                <div className="p-3 sm:p-5 space-y-2.5 sm:space-y-3">
+                  <div className="h-3 w-16 sm:w-24 bg-[#E2E8F0] dark:bg-[#132B52] rounded" />
+                  <div className="h-4 sm:h-5 w-3/4 bg-[#E2E8F0] dark:bg-[#132B52] rounded" />
+                  <div className="h-3 sm:h-4 w-1/2 bg-[#E2E8F0] dark:bg-[#132B52] rounded" />
                 </div>
               </div>
             ))}
@@ -297,9 +341,10 @@ export function StorefrontView({
             </div>
           </div>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+          <div className="grid grid-cols-2 lg:grid-cols-3 gap-2.5 sm:gap-5 lg:gap-6">
             {filteredProducts.map((product) => {
               const outOfStock = isProductOutOfStock(product);
+              const pricing = resolveProductPricing(product, isApprovedMerchant);
               return (
                 <article
                   key={product.id}
@@ -324,13 +369,18 @@ export function StorefrontView({
                       height={597}
                       className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.02]"
                     />
+                    {pricing.hasDiscount && !outOfStock && (
+                      <span className="absolute top-2 right-2 px-2 py-0.5 rounded-md bg-[#DC2626] text-white text-[10px] sm:text-xs font-bold shadow-sm">
+                        خصم {pricing.discountPercent}%
+                      </span>
+                    )}
                   </a>
 
                   {/* Clean Card Body */}
-                  <div className="p-5 flex-1 flex flex-col justify-between gap-4">
-                    <div className="space-y-2">
-                      <div className="flex items-center justify-between gap-2 text-xs text-[#64748B] dark:text-[#94A3B8]">
-                        <div className="flex items-center gap-1.5 truncate">
+                  <div className="p-3 sm:p-5 flex-1 flex flex-col justify-between gap-2.5 sm:gap-4">
+                    <div className="space-y-1.5 sm:space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] sm:text-xs text-[#64748B] dark:text-[#94A3B8]">
+                        <div className="flex items-center gap-1.5 min-w-0 truncate">
                           <a
                             href={`?category=${encodeURIComponent(product.category)}`}
                             onClick={(e) => {
@@ -339,21 +389,21 @@ export function StorefrontView({
                                 onCategoryChange(product.category);
                               }
                             }}
-                            className="text-[#1E3A8A] dark:text-[#60A5FA] font-medium hover:underline"
+                            className="text-[#1E3A8A] dark:text-[#60A5FA] font-medium hover:underline truncate"
                           >
                             {getCategoryName(categories, product.category)}
                           </a>
-                          <span aria-hidden="true">·</span>
-                          <span className="font-mono tabular-nums">{product.sku}</span>
+                          <span className="hidden sm:inline" aria-hidden="true">·</span>
+                          <span className="hidden sm:inline font-mono tabular-nums">{product.sku}</span>
                         </div>
                         {outOfStock ? (
-                          <span className="inline-flex items-center gap-1 font-bold text-[#DC2626] dark:text-[#F87171] whitespace-nowrap shrink-0">
-                            <AlertCircle className="w-3.5 h-3.5" />
-                            <span>الكمية منتهية</span>
+                          <span className="inline-flex items-center gap-0.5 sm:gap-1 font-bold text-[#DC2626] dark:text-[#F87171] whitespace-nowrap shrink-0">
+                            <AlertCircle className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
+                            <span>منتهية</span>
                           </span>
                         ) : (
-                          <span className="inline-flex items-center gap-1 font-semibold text-[#1E3A8A] dark:text-[#93C5FD] whitespace-nowrap shrink-0 tabular-nums">
-                            <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span className="inline-flex items-center gap-0.5 sm:gap-1 font-semibold text-[#1E3A8A] dark:text-[#93C5FD] whitespace-nowrap shrink-0 tabular-nums">
+                            <CheckCircle2 className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
                             <span>متوفر ({product.stock})</span>
                           </span>
                         )}
@@ -369,26 +419,40 @@ export function StorefrontView({
                         }}
                         className="block text-right w-full cursor-pointer"
                       >
-                        <h3 className="text-base font-bold text-[#0F172A] dark:text-white leading-snug group-hover:text-[#1E3A8A] dark:group-hover:text-[#93C5FD] transition-colors line-clamp-2">
+                        <h3 className="text-[13px] sm:text-base font-bold text-[#0F172A] dark:text-white leading-snug group-hover:text-[#1E3A8A] dark:group-hover:text-[#93C5FD] transition-colors line-clamp-2">
                           {product.name}
                         </h3>
                       </a>
 
-                      <p className="text-xs text-[#475569] dark:text-[#CBD5E1] line-clamp-1">
+                      <p className="text-[11px] sm:text-xs text-[#475569] dark:text-[#CBD5E1] line-clamp-1">
                         {product.specs || product.warranty}
                       </p>
                     </div>
 
-                    <div className="pt-3 border-t border-[#E2E8F0] dark:border-[#1E3A8A] flex items-center justify-between gap-3">
-                      <span className="text-lg font-bold font-mono tabular-nums text-[#0F172A] dark:text-white">
-                        {formatPrice(product.price)}
-                      </span>
+                    <div className="pt-2.5 sm:pt-3 border-t border-[#E2E8F0] dark:border-[#1E3A8A] flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-3">
+                      <div className="min-w-0">
+                        {pricing.isMerchantTier && (
+                          <span className="block text-[10px] font-bold text-[#15803D] dark:text-[#4ADE80]">
+                            سعر التاجر
+                          </span>
+                        )}
+                        <div className="flex flex-wrap items-baseline gap-1.5">
+                          <span className="text-sm sm:text-lg font-bold font-mono tabular-nums text-[#0F172A] dark:text-white">
+                            {formatPrice(pricing.finalPrice)}
+                          </span>
+                          {pricing.hasDiscount && (
+                            <span className="text-[11px] sm:text-xs font-mono tabular-nums text-[#94A3B8] line-through">
+                              {formatPrice(pricing.basePrice)}
+                            </span>
+                          )}
+                        </div>
+                      </div>
 
                       <button
                         type="button"
                         disabled={outOfStock}
                         onClick={() => onAddToCart(product)}
-                        className={`h-10 px-4 rounded-lg text-xs font-semibold transition-colors duration-150 whitespace-nowrap shrink-0 ${
+                        className={`w-full sm:w-auto h-9 sm:h-10 px-2.5 sm:px-4 rounded-lg text-[11px] sm:text-xs font-semibold transition-colors duration-150 whitespace-nowrap shrink-0 ${
                           outOfStock
                             ? 'bg-[#E2E8F0] dark:bg-[#132B52] text-[#64748B] dark:text-[#94A3B8] cursor-not-allowed'
                             : 'bg-[#DC2626] text-white hover:bg-[#B91C1C] cursor-pointer'

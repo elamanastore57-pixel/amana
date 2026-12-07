@@ -3,27 +3,39 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
+  limit,
   onSnapshot,
   orderBy,
   query,
   serverTimestamp,
   setDoc,
   updateDoc,
+  where,
   writeBatch,
   type Unsubscribe,
 } from 'firebase/firestore';
 import { OperationType, db, handleFirestoreError } from '../firebase';
 import type {
   CategoryItem,
+  MerchantStatus,
   Order,
   OrderItem,
   OrderStatus,
+  PriceTier,
   Product,
   ProductPayload,
   StoreContact,
   StoreContactPayload,
+  UserProfile,
+  UserRole,
 } from '../types';
-import { DEFAULT_STORE_CONTACTS, normalizePhoneInput } from '../utils/format';
+import {
+  DEFAULT_STORE_CONTACTS,
+  clampDiscountPercent,
+  normalizePhoneInput,
+  resolveProductPricing,
+} from '../utils/format';
 
 const ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
 const SAFE_IMAGE_PATTERN = /^(https?:\/\/|\/src\/assets\/images\/|\/uploads\/).*/;
@@ -109,6 +121,12 @@ export function subscribeProducts(
           sku: typeof data.sku === 'string' ? data.sku : '',
           category: typeof data.category === 'string' ? data.category : 'general',
           price: Number(data.price) || 0,
+          customerDiscountPercent: clampDiscountPercent(data.customerDiscountPercent),
+          merchantPrice:
+            Number.isFinite(Number(data.merchantPrice)) && Number(data.merchantPrice) > 0
+              ? Math.round(Number(data.merchantPrice) * 100) / 100
+              : 0,
+          merchantDiscountPercent: clampDiscountPercent(data.merchantDiscountPercent),
           stock: Math.max(0, Math.floor(Number(data.stock) || 0)),
           markedOutOfStock: Boolean(data.markedOutOfStock),
           specs: typeof data.specs === 'string' ? data.specs : '',
@@ -136,6 +154,30 @@ export function subscribeProducts(
   );
 }
 
+function mapOrderDoc(d: { id: string; data: () => Record<string, unknown> }): Order {
+  const data = d.data();
+  return {
+    id: typeof data.id === 'string' ? data.id : d.id,
+    orderNumber: typeof data.orderNumber === 'string' ? data.orderNumber : d.id,
+    userId: typeof data.userId === 'string' ? data.userId : undefined,
+    priceTier:
+      data.priceTier === 'merchant' || data.priceTier === 'customer'
+        ? data.priceTier
+        : undefined,
+    customerName: typeof data.customerName === 'string' ? data.customerName : '',
+    phone: typeof data.phone === 'string' ? data.phone : '',
+    address: typeof data.address === 'string' ? data.address : '',
+    city: typeof data.city === 'string' ? data.city : '',
+    notes: typeof data.notes === 'string' ? data.notes : '',
+    items: Array.isArray(data.items) ? (data.items as OrderItem[]) : [],
+    subtotal: Number(data.subtotal) || 0,
+    shippingFee: Number(data.shippingFee) || 60,
+    total: Number(data.total) || 0,
+    status: (data.status as OrderStatus) || 'pending',
+    createdAt: timestampToIso(data.createdAt),
+  };
+}
+
 export function subscribeOrders(
   onData: (orders: Order[]) => void,
   onError?: (err: unknown) => void
@@ -145,24 +187,42 @@ export function subscribeOrders(
   return onSnapshot(
     q,
     (snapshot) => {
-      const items: Order[] = snapshot.docs.map((d) => {
-        const data = d.data();
-        return {
-          id: typeof data.id === 'string' ? data.id : d.id,
-          orderNumber: typeof data.orderNumber === 'string' ? data.orderNumber : d.id,
-          customerName: typeof data.customerName === 'string' ? data.customerName : '',
-          phone: typeof data.phone === 'string' ? data.phone : '',
-          address: typeof data.address === 'string' ? data.address : '',
-          city: typeof data.city === 'string' ? data.city : '',
-          notes: typeof data.notes === 'string' ? data.notes : '',
-          items: Array.isArray(data.items) ? (data.items as OrderItem[]) : [],
-          subtotal: Number(data.subtotal) || 0,
-          shippingFee: Number(data.shippingFee) || 60,
-          total: Number(data.total) || 0,
-          status: (data.status as OrderStatus) || 'pending',
-          createdAt: timestampToIso(data.createdAt),
-        };
-      });
+      const items: Order[] = snapshot.docs.map((d) => mapOrderDoc(d));
+      onData(items);
+    },
+    (error) => {
+      if (onError) onError(error);
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch {
+        // Error already logged with structured context
+      }
+    }
+  );
+}
+
+export function subscribeUserOrders(
+  uid: string,
+  onData: (orders: Order[]) => void,
+  onError?: (err: unknown) => void
+): Unsubscribe {
+  const cleanUid = sanitizeText(uid, 64);
+  if (!isValidDocId(cleanUid)) {
+    onData([]);
+    return () => {};
+  }
+  const path = 'orders';
+  const q = query(
+    collection(db, path),
+    where('userId', '==', cleanUid),
+    limit(50)
+  );
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const items: Order[] = snapshot.docs
+        .map((d) => mapOrderDoc(d))
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
       onData(items);
     },
     (error) => {
@@ -313,6 +373,14 @@ function normalizeProductPayload(
       ? rawCategory
       : categories[0]?.id ?? 'general';
   const price = Math.round(Number(payload.price) * 100) / 100;
+  const customerDiscountPercent = clampDiscountPercent(payload.customerDiscountPercent);
+  const rawMerchantPrice = Number(payload.merchantPrice);
+  const merchantPrice =
+    Number.isFinite(rawMerchantPrice) && rawMerchantPrice > 0
+      ? Math.round(rawMerchantPrice * 100) / 100
+      : 0;
+  const merchantDiscountPercent = clampDiscountPercent(payload.merchantDiscountPercent);
+
   const stock = payload.markedOutOfStock
     ? 0
     : Math.max(0, Math.min(100000, Math.floor(Number(payload.stock) || 0)));
@@ -331,7 +399,10 @@ function normalizeProductPayload(
     throw new Error('التصنيف المختار غير صالح.');
   }
   if (!Number.isFinite(price) || price <= 0 || price > 1_000_000) {
-    throw new Error('السعر يجب أن يكون رقماً موجباً صالحاً.');
+    throw new Error('سعر العميل العادي يجب أن يكون رقماً موجباً صالحاً.');
+  }
+  if (merchantPrice > 1_000_000) {
+    throw new Error('سعر التاجر يجب ألا يتجاوز ١,٠٠٠,٠٠٠ ج.م.');
   }
   if (!isSafeImageUrl(imageUrl)) {
     throw new Error('رابط الصورة غير صالح. استخدم رابط https://... أو صورة من الاستوديو.');
@@ -342,6 +413,9 @@ function normalizeProductPayload(
     sku,
     category,
     price,
+    customerDiscountPercent,
+    merchantPrice,
+    merchantDiscountPercent,
     stock,
     markedOutOfStock,
     specs,
@@ -456,7 +530,58 @@ export async function clearAllProductsBatch(products: Product[]): Promise<void> 
   }
 }
 
+export async function applyBulkDiscountsBatch(
+  products: Product[],
+  discounts: {
+    customerDiscountPercent?: number;
+    merchantDiscountPercent?: number;
+  }
+): Promise<number> {
+  const validProducts = products.filter((p) => isValidDocId(p.id));
+  if (validProducts.length === 0) return 0;
+
+  const hasCustomer = typeof discounts.customerDiscountPercent === 'number';
+  const hasMerchant = typeof discounts.merchantDiscountPercent === 'number';
+  if (!hasCustomer && !hasMerchant) return 0;
+
+  const nextCustomer = hasCustomer
+    ? clampDiscountPercent(discounts.customerDiscountPercent)
+    : undefined;
+  const nextMerchant = hasMerchant
+    ? clampDiscountPercent(discounts.merchantDiscountPercent)
+    : undefined;
+
+  const path = 'products';
+  try {
+    let updated = 0;
+    for (let i = 0; i < validProducts.length; i += 400) {
+      const chunk = validProducts.slice(i, i + 400);
+      const batch = writeBatch(db);
+      for (const p of chunk) {
+        const updatePayload: Record<string, unknown> = {
+          updatedAt: serverTimestamp(),
+        };
+        if (nextCustomer !== undefined) {
+          updatePayload.customerDiscountPercent = nextCustomer;
+        }
+        if (nextMerchant !== undefined) {
+          updatePayload.merchantDiscountPercent = nextMerchant;
+        }
+        batch.update(doc(db, 'products', p.id), updatePayload);
+        updated += 1;
+      }
+      await batch.commit();
+    }
+    return updated;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 export async function createOrderDoc(input: {
+  userId?: string;
+  priceTier?: PriceTier;
+  isApprovedMerchant?: boolean;
   customerName: string;
   phone: string;
   city: string;
@@ -469,14 +594,21 @@ export async function createOrderDoc(input: {
   const city = sanitizeText(input.city, 60);
   const address = sanitizeText(input.address, 240);
   const notes = sanitizeText(input.notes, 300);
+  const cleanUserId = input.userId ? sanitizeText(input.userId, 64) : '';
+  const safeUserId = isValidDocId(cleanUserId) ? cleanUserId : '';
+  const priceTier: PriceTier =
+    input.isApprovedMerchant && input.priceTier === 'merchant' ? 'merchant' : 'customer';
 
-  const items: OrderItem[] = input.items.slice(0, 30).map(({ product, quantity }) => ({
-    productId: sanitizeText(product.id, 64),
-    name: sanitizeText(product.name, 140),
-    sku: sanitizeText(product.sku, 50) || 'SKU',
-    price: Math.round(Number(product.price) * 100) / 100,
-    quantity: Math.max(1, Math.min(99, Math.floor(quantity))),
-  }));
+  const items: OrderItem[] = input.items.slice(0, 30).map(({ product, quantity }) => {
+    const pricing = resolveProductPricing(product, Boolean(input.isApprovedMerchant));
+    return {
+      productId: sanitizeText(product.id, 64),
+      name: sanitizeText(product.name, 140),
+      sku: sanitizeText(product.sku, 50) || 'SKU',
+      price: pricing.finalPrice,
+      quantity: Math.max(1, Math.min(99, Math.floor(quantity))),
+    };
+  });
 
   if (items.length === 0) {
     throw new Error('سلة المشتريات فارغة.');
@@ -497,6 +629,8 @@ export async function createOrderDoc(input: {
     await setDoc(doc(db, 'orders', id), {
       id,
       orderNumber,
+      userId: safeUserId,
+      priceTier,
       customerName,
       phone,
       address,
@@ -512,6 +646,8 @@ export async function createOrderDoc(input: {
     return {
       id,
       orderNumber,
+      userId: safeUserId || undefined,
+      priceTier,
       customerName,
       phone,
       address,
@@ -600,6 +736,12 @@ export async function importCatalogToFirestore(
         sku,
         category,
         price,
+        customerDiscountPercent: clampDiscountPercent(p.customerDiscountPercent),
+        merchantPrice:
+          Number.isFinite(Number(p.merchantPrice)) && Number(p.merchantPrice) > 0
+            ? Math.round(Number(p.merchantPrice) * 100) / 100
+            : 0,
+        merchantDiscountPercent: clampDiscountPercent(p.merchantDiscountPercent),
         stock,
         markedOutOfStock: Boolean(p.markedOutOfStock) || stock === 0,
         specs: sanitizeText(p.specs, 160),
@@ -885,4 +1027,249 @@ export async function restoreDefaultContactsBatch(
     handleFirestoreError(error, OperationType.WRITE, 'contacts');
   }
 }
+
+function mapUserProfileDoc(
+  id: string,
+  data: Record<string, unknown>
+): UserProfile {
+  return {
+    uid: typeof data.uid === 'string' ? data.uid : id,
+    email: typeof data.email === 'string' ? data.email : '',
+    displayName: typeof data.displayName === 'string' ? data.displayName : 'عميل الأمانة',
+    phone: typeof data.phone === 'string' ? data.phone : '',
+    city: typeof data.city === 'string' ? data.city : '',
+    address: typeof data.address === 'string' ? data.address : '',
+    companyName: typeof data.companyName === 'string' ? data.companyName : '',
+    role: data.role === 'merchant' ? 'merchant' : 'customer',
+    requestedRole: data.requestedRole === 'merchant' ? 'merchant' : 'customer',
+    merchantStatus:
+      data.merchantStatus === 'pending' ||
+      data.merchantStatus === 'approved' ||
+      data.merchantStatus === 'rejected'
+        ? data.merchantStatus
+        : 'none',
+    createdAt: timestampToIso(data.createdAt),
+    updatedAt: timestampToIso(data.updatedAt),
+  };
+}
+
+export function subscribeUserProfile(
+  uid: string,
+  onData: (profile: UserProfile | null) => void,
+  onError?: (err: unknown) => void
+): Unsubscribe {
+  const cleanUid = sanitizeText(uid, 64);
+  if (!isValidDocId(cleanUid)) {
+    onData(null);
+    return () => {};
+  }
+  const path = `users/${cleanUid}`;
+  return onSnapshot(
+    doc(db, 'users', cleanUid),
+    (snapshot) => {
+      if (!snapshot.exists()) {
+        onData(null);
+        return;
+      }
+      onData(mapUserProfileDoc(snapshot.id, snapshot.data() as Record<string, unknown>));
+    },
+    (error) => {
+      if (onError) onError(error);
+      try {
+        handleFirestoreError(error, OperationType.GET, path);
+      } catch {
+        // Error already logged with structured context
+      }
+    }
+  );
+}
+
+export async function ensureUserProfileOnAuth(input: {
+  uid: string;
+  email: string;
+  displayName: string;
+  phone?: string;
+  companyName?: string;
+  requestedRole?: UserRole;
+}): Promise<UserProfile> {
+  const cleanUid = sanitizeText(input.uid, 64);
+  if (!isValidDocId(cleanUid)) {
+    throw new Error('معرّف المستخدم غير صالح.');
+  }
+  const path = `users/${cleanUid}`;
+  const ref = doc(db, 'users', cleanUid);
+
+  try {
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      return mapUserProfileDoc(snap.id, snap.data() as Record<string, unknown>);
+    }
+
+    const email = sanitizeText(input.email, 120);
+    const rawName = sanitizeText(input.displayName, 80);
+    const displayName = rawName.length >= 2 ? rawName : 'عميل الأمانة';
+    const phone = normalizePhoneInput(input.phone ?? '');
+    const companyName = sanitizeText(input.companyName ?? '', 100);
+    const requestedRole: UserRole =
+      input.requestedRole === 'merchant' ? 'merchant' : 'customer';
+    const merchantStatus: MerchantStatus =
+      requestedRole === 'merchant' ? 'pending' : 'none';
+    const nowIso = new Date().toISOString();
+
+    await setDoc(ref, {
+      uid: cleanUid,
+      email,
+      displayName,
+      phone,
+      city: '',
+      address: '',
+      companyName,
+      role: 'customer',
+      requestedRole,
+      merchantStatus,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    return {
+      uid: cleanUid,
+      email,
+      displayName,
+      phone,
+      city: '',
+      address: '',
+      companyName,
+      role: 'customer',
+      requestedRole,
+      merchantStatus,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function updateOwnUserProfile(
+  uid: string,
+  currentProfile: UserProfile,
+  patch: {
+    displayName?: string;
+    phone?: string;
+    city?: string;
+    address?: string;
+    companyName?: string;
+    requestedRole?: UserRole;
+  }
+): Promise<void> {
+  const cleanUid = sanitizeText(uid, 64);
+  if (!isValidDocId(cleanUid)) {
+    throw new Error('معرّف المستخدم غير صالح.');
+  }
+
+  const displayName = sanitizeText(
+    patch.displayName ?? currentProfile.displayName,
+    80
+  );
+  if (displayName.length < 2) {
+    throw new Error('الاسم يجب أن يكون حرفين على الأقل.');
+  }
+
+  const phone = normalizePhoneInput(patch.phone ?? currentProfile.phone);
+  if (phone && !PHONE_RULE_PATTERN.test(phone)) {
+    throw new Error('صيغة رقم الهاتف غير صحيحة.');
+  }
+
+  const city = sanitizeText(patch.city ?? currentProfile.city, 60);
+  const address = sanitizeText(patch.address ?? currentProfile.address, 240);
+  const companyName = sanitizeText(
+    patch.companyName ?? currentProfile.companyName,
+    100
+  );
+
+  let requestedRole: UserRole = currentProfile.requestedRole;
+  let merchantStatus: MerchantStatus = currentProfile.merchantStatus;
+
+  if (patch.requestedRole && patch.requestedRole !== currentProfile.requestedRole) {
+    if (patch.requestedRole === 'merchant' && currentProfile.role !== 'merchant') {
+      requestedRole = 'merchant';
+      merchantStatus = 'pending';
+    } else if (
+      patch.requestedRole === 'customer' &&
+      currentProfile.role === 'customer'
+    ) {
+      requestedRole = 'customer';
+      merchantStatus = 'none';
+    }
+  }
+
+  const path = `users/${cleanUid}`;
+  try {
+    await updateDoc(doc(db, 'users', cleanUid), {
+      displayName,
+      phone,
+      city,
+      address,
+      companyName,
+      requestedRole,
+      merchantStatus,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export function subscribeAllUsersForAdmin(
+  onData: (users: UserProfile[]) => void,
+  onError?: (err: unknown) => void
+): Unsubscribe {
+  const path = 'users';
+  const q = query(collection(db, path), limit(200));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list = snapshot.docs.map((d) =>
+        mapUserProfileDoc(d.id, d.data() as Record<string, unknown>)
+      );
+      list.sort((a, b) => {
+        const aPending = a.merchantStatus === 'pending' ? 0 : 1;
+        const bPending = b.merchantStatus === 'pending' ? 0 : 1;
+        if (aPending !== bPending) return aPending - bPending;
+        return b.updatedAt.localeCompare(a.updatedAt);
+      });
+      onData(list);
+    },
+    (error) => {
+      if (onError) onError(error);
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch {
+        // Error already logged with structured context
+      }
+    }
+  );
+}
+
+export async function adminUpdateUserRole(
+  uid: string,
+  role: UserRole,
+  merchantStatus: MerchantStatus
+): Promise<void> {
+  const cleanUid = sanitizeText(uid, 64);
+  if (!isValidDocId(cleanUid)) {
+    throw new Error('معرّف الحساب غير صالح.');
+  }
+  const path = `users/${cleanUid}`;
+  try {
+    await updateDoc(doc(db, 'users', cleanUid), {
+      role,
+      merchantStatus,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 

@@ -11,7 +11,7 @@ import type {
   ProductCategory,
   ProductPayload,
 } from '../types';
-import { PRESET_IMAGES } from '../utils/format';
+import { clampDiscountPercent, formatPrice, PRESET_IMAGES } from '../utils/format';
 import { ProductImage } from './ProductImage';
 
 interface ProductFormModalProps {
@@ -38,6 +38,17 @@ export function ProductFormModal({
   );
   const [price, setPrice] = useState(
     editingProduct ? String(editingProduct.price) : ''
+  );
+  const [customerDiscountPercent, setCustomerDiscountPercent] = useState(
+    editingProduct ? String(editingProduct.customerDiscountPercent ?? 0) : '0'
+  );
+  const [merchantPrice, setMerchantPrice] = useState(
+    editingProduct && editingProduct.merchantPrice && editingProduct.merchantPrice > 0
+      ? String(editingProduct.merchantPrice)
+      : ''
+  );
+  const [merchantDiscountPercent, setMerchantDiscountPercent] = useState(
+    editingProduct ? String(editingProduct.merchantDiscountPercent ?? 0) : '0'
   );
   const [stock, setStock] = useState(
     editingProduct ? String(editingProduct.stock) : '10'
@@ -141,6 +152,9 @@ export function ProductFormModal({
     setErrorMsg('');
 
     const parsedPrice = Number(price);
+    const parsedCustomerDiscount = clampDiscountPercent(customerDiscountPercent);
+    const parsedMerchantPrice = merchantPrice.trim() ? Number(merchantPrice) : 0;
+    const parsedMerchantDiscount = clampDiscountPercent(merchantDiscountPercent);
     const parsedStock = markedOutOfStock ? 0 : Math.max(0, Math.floor(Number(stock) || 0));
     const trimmedName = name.trim();
     const trimmedImageUrl = imageUrl.trim();
@@ -150,7 +164,15 @@ export function ProductFormModal({
       return;
     }
     if (!Number.isFinite(parsedPrice) || parsedPrice <= 0 || parsedPrice > 1_000_000) {
-      setErrorMsg('يرجى إدخال سعر صحيح أكبر من صفر.');
+      setErrorMsg('يرجى إدخال سعر صحيح أكبر من صفر للعميل العادي.');
+      return;
+    }
+    if (
+      !Number.isFinite(parsedMerchantPrice) ||
+      parsedMerchantPrice < 0 ||
+      parsedMerchantPrice > 1_000_000
+    ) {
+      setErrorMsg('سعر التاجر يجب أن يكون صفراً أو رقماً موجباً حتى ١,٠٠٠,٠٠٠ ج.م.');
       return;
     }
     if (trimmedImageUrl && !isSafeImageUrl(trimmedImageUrl)) {
@@ -163,6 +185,9 @@ export function ProductFormModal({
       sku: sku.trim().slice(0, 50),
       category,
       price: parsedPrice,
+      customerDiscountPercent: parsedCustomerDiscount,
+      merchantPrice: parsedMerchantPrice,
+      merchantDiscountPercent: parsedMerchantDiscount,
       stock: parsedStock,
       markedOutOfStock: markedOutOfStock || parsedStock === 0,
       specs: specs.trim().slice(0, 160),
@@ -281,7 +306,7 @@ export function ProductFormModal({
 
             <div>
               <label className="block text-xs font-semibold text-[#334155] dark:text-[#CBD5E1] mb-1.5">
-                السعر (ج.م) *
+                سعر العميل العادي (ج.م) *
               </label>
               <input
                 type="number"
@@ -316,6 +341,105 @@ export function ProductFormModal({
                 className="w-full h-11 px-3.5 text-sm font-mono tabular-nums text-[#0F172A] dark:text-white border border-[#CBD5E1] dark:border-[#2B4C8C] rounded-lg bg-[#F8FAFC] dark:bg-[#132B52] disabled:opacity-50 focus:outline-none focus:border-[#1E3A8A] dark:focus:border-[#93C5FD]"
               />
             </div>
+          </div>
+
+          {/* Tiered Customer & Merchant Pricing & Discounts Box */}
+          <div className="p-4 rounded-xl border border-[#BFDBFE] dark:border-[#2B4C8C] bg-[#EFF6FF]/60 dark:bg-[#132B52]/70 space-y-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-xs sm:text-sm font-bold text-[#1E3A8A] dark:text-[#93C5FD]">
+                تسعير وخصومات العميل العادي والتاجر
+              </h3>
+              <span className="text-[11px] text-[#64748B] dark:text-[#94A3B8]">
+                اترك سعر التاجر فارغاً ليستخدم السعر العادي مع خصم التاجر
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-[#334155] dark:text-[#CBD5E1] mb-1">
+                  خصم العميل العادي (%)
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  max="95"
+                  step="0.5"
+                  value={customerDiscountPercent}
+                  onChange={(e) => setCustomerDiscountPercent(e.target.value)}
+                  placeholder="0"
+                  className="w-full h-10 px-3 text-sm font-mono tabular-nums text-[#0F172A] dark:text-white border border-[#CBD5E1] dark:border-[#2B4C8C] rounded-lg bg-white dark:bg-[#0F2444]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#334155] dark:text-[#CBD5E1] mb-1">
+                  سعر التاجر الخاص (ج.م)
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  max="1000000"
+                  step="0.01"
+                  value={merchantPrice}
+                  onChange={(e) => setMerchantPrice(e.target.value)}
+                  placeholder="اختياري (مثال: 1050)"
+                  className="w-full h-10 px-3 text-sm font-mono tabular-nums text-[#0F172A] dark:text-white placeholder:text-[#94A3B8] border border-[#CBD5E1] dark:border-[#2B4C8C] rounded-lg bg-white dark:bg-[#0F2444]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#334155] dark:text-[#CBD5E1] mb-1">
+                  خصم التاجر (%)
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  max="95"
+                  step="0.5"
+                  value={merchantDiscountPercent}
+                  onChange={(e) => setMerchantDiscountPercent(e.target.value)}
+                  placeholder="0"
+                  className="w-full h-10 px-3 text-sm font-mono tabular-nums text-[#0F172A] dark:text-white border border-[#CBD5E1] dark:border-[#2B4C8C] rounded-lg bg-white dark:bg-[#0F2444]"
+                />
+              </div>
+            </div>
+
+            {Number(price) > 0 && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2 border-t border-[#DBEAFE] dark:border-[#1E3A8A] text-xs">
+                {(() => {
+                  const retailBase = Math.max(0, Number(price) || 0);
+                  const custDisc = clampDiscountPercent(customerDiscountPercent);
+                  const custFinal =
+                    Math.round(retailBase * (1 - custDisc / 100) * 100) / 100;
+                  const merchBase =
+                    Number(merchantPrice) > 0 ? Number(merchantPrice) : retailBase;
+                  const merchDisc = clampDiscountPercent(merchantDiscountPercent);
+                  const merchFinal =
+                    Math.round(merchBase * (1 - merchDisc / 100) * 100) / 100;
+
+                  return (
+                    <>
+                      <div className="px-3 py-2 rounded-lg bg-white dark:bg-[#0F2444] border border-[#CBD5E1] dark:border-[#1E3A8A] flex items-center justify-between">
+                        <span className="text-[#475569] dark:text-[#CBD5E1]">
+                          صافي العميل العادي:
+                        </span>
+                        <span className="font-mono font-bold text-[#1E3A8A] dark:text-[#93C5FD]">
+                          {formatPrice(custFinal)}
+                        </span>
+                      </div>
+                      <div className="px-3 py-2 rounded-lg bg-white dark:bg-[#0F2444] border border-[#86EFAC] dark:border-[#16A34A]/50 flex items-center justify-between">
+                        <span className="text-[#15803D] dark:text-[#86EFAC] font-semibold">
+                          صافي التاجر المعتمد:
+                        </span>
+                        <span className="font-mono font-bold text-[#15803D] dark:text-[#4ADE80]">
+                          {formatPrice(merchFinal)}
+                        </span>
+                      </div>
+                    </>
+                  );
+                })()}
+              </div>
+            )}
           </div>
 
           <label className="flex items-center gap-3 p-3.5 rounded-lg border border-[#CBD5E1] dark:border-[#2B4C8C] bg-[#F8FAFC] dark:bg-[#132B52] cursor-pointer">

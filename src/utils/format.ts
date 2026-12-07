@@ -120,6 +120,55 @@ export function formatPrice(amount: number): string {
   }).format(amount)} ج.م`;
 }
 
+export function clampDiscountPercent(value: unknown): number {
+  const num = Number(value);
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  return Math.min(95, Math.round(num * 100) / 100);
+}
+
+export interface ResolvedProductPricing {
+  basePrice: number;
+  discountPercent: number;
+  finalPrice: number;
+  hasDiscount: boolean;
+  isMerchantTier: boolean;
+}
+
+export function resolveProductPricing(
+  product: Product,
+  isApprovedMerchant: boolean
+): ResolvedProductPricing {
+  const retailBase = Math.max(0.01, Math.round(Number(product.price) * 100) / 100 || 0.01);
+  const rawMerchantPrice = Number(product.merchantPrice);
+  const hasCustomMerchantPrice =
+    Number.isFinite(rawMerchantPrice) && rawMerchantPrice > 0;
+
+  const basePrice =
+    isApprovedMerchant && hasCustomMerchantPrice
+      ? Math.round(rawMerchantPrice * 100) / 100
+      : retailBase;
+
+  const discountPercent = isApprovedMerchant
+    ? clampDiscountPercent(product.merchantDiscountPercent)
+    : clampDiscountPercent(product.customerDiscountPercent);
+
+  const finalPrice =
+    discountPercent > 0
+      ? Math.max(
+          0.01,
+          Math.round(basePrice * (1 - discountPercent / 100) * 100) / 100
+        )
+      : basePrice;
+
+  return {
+    basePrice,
+    discountPercent,
+    finalPrice,
+    hasDiscount: discountPercent > 0 && finalPrice < basePrice,
+    isMerchantTier: isApprovedMerchant,
+  };
+}
+
 export function isProductOutOfStock(product: Product): boolean {
   return product.markedOutOfStock || product.stock <= 0;
 }

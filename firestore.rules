@@ -36,6 +36,13 @@ service cloud.firestore {
       );
     }
 
+    function isApprovedMerchant() {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'merchant' &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.merchantStatus == 'approved';
+    }
+
     function isSafeImageUrl(url) {
       return url is string &&
         url.size() >= 5 &&
@@ -60,7 +67,7 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
-    // Product validator
+    // Product validator (supports retail/merchant prices and discounts while keeping existing records compatible)
     function isValidProduct(data, productId) {
       return data.keys().hasAll([
           'id', 'name', 'sku', 'category', 'price', 'stock',
@@ -68,8 +75,9 @@ service cloud.firestore {
           'imageUrl', 'featured', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'id', 'name', 'sku', 'category', 'price', 'stock',
-          'markedOutOfStock', 'specs', 'warranty', 'description',
+          'id', 'name', 'sku', 'category', 'price',
+          'customerDiscountPercent', 'merchantPrice', 'merchantDiscountPercent',
+          'stock', 'markedOutOfStock', 'specs', 'warranty', 'description',
           'imageUrl', 'featured', 'createdAt', 'updatedAt'
         ]) &&
         data.id == productId &&
@@ -78,6 +86,21 @@ service cloud.firestore {
         data.sku is string && data.sku.size() >= 1 && data.sku.size() <= 50 &&
         isValidId(data.category) &&
         data.price is number && data.price > 0 && data.price <= 1000000 &&
+        (!('customerDiscountPercent' in data) || (
+          data.customerDiscountPercent is number &&
+          data.customerDiscountPercent >= 0 &&
+          data.customerDiscountPercent <= 95
+        )) &&
+        (!('merchantPrice' in data) || (
+          data.merchantPrice is number &&
+          data.merchantPrice >= 0 &&
+          data.merchantPrice <= 1000000
+        )) &&
+        (!('merchantDiscountPercent' in data) || (
+          data.merchantDiscountPercent is number &&
+          data.merchantDiscountPercent >= 0 &&
+          data.merchantDiscountPercent <= 95
+        )) &&
         data.stock is int && data.stock >= 0 && data.stock <= 100000 &&
         data.markedOutOfStock is bool &&
         data.specs is string && data.specs.size() <= 160 &&
@@ -124,6 +147,33 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    // User profile validator (customers & merchants)
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'email', 'displayName', 'phone', 'city', 'address',
+          'companyName', 'role', 'requestedRole', 'merchantStatus',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'email', 'displayName', 'phone', 'city', 'address',
+          'companyName', 'role', 'requestedRole', 'merchantStatus',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.uid == userId &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() <= 120 &&
+        data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 80 &&
+        data.phone is string && data.phone.size() <= 24 && data.phone.matches('^$|^[0-9+()\\s\\-]+$') &&
+        data.city is string && data.city.size() <= 60 &&
+        data.address is string && data.address.size() <= 240 &&
+        data.companyName is string && data.companyName.size() <= 100 &&
+        data.role in ['customer', 'merchant'] &&
+        data.requestedRole in ['customer', 'merchant'] &&
+        data.merchantStatus in ['none', 'pending', 'approved', 'rejected'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     // Order validator (enforces pending initial status, 60 EGP shipping fee, bounded items list)
     function isValidOrder(data, orderId) {
       return data.keys().hasAll([
@@ -131,12 +181,18 @@ service cloud.firestore {
           'notes', 'items', 'subtotal', 'shippingFee', 'total', 'status', 'createdAt'
         ]) &&
         data.keys().hasOnly([
-          'id', 'orderNumber', 'customerName', 'phone', 'address', 'city',
+          'id', 'orderNumber', 'userId', 'priceTier', 'customerName', 'phone', 'address', 'city',
           'notes', 'items', 'subtotal', 'shippingFee', 'total', 'status', 'createdAt'
         ]) &&
         data.id == orderId &&
         isValidId(data.id) &&
         data.orderNumber is string && data.orderNumber.size() >= 3 && data.orderNumber.size() <= 30 &&
+        (!('userId' in data) || (
+          data.userId is string &&
+          data.userId.size() <= 64 &&
+          (data.userId == '' || isValidId(data.userId))
+        )) &&
+        (!('priceTier' in data) || (data.priceTier in ['customer', 'merchant'])) &&
         data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 100 &&
         data.phone is string && data.phone.size() >= 7 && data.phone.size() <= 30 &&
         data.address is string && data.address.size() >= 3 && data.address.size() <= 240 &&
@@ -198,11 +254,16 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'name', 'sku', 'category', 'price', 'stock', 'markedOutOfStock',
-            'specs', 'warranty', 'description', 'imageUrl', 'featured', 'updatedAt'
+            'name', 'sku', 'category', 'price',
+            'customerDiscountPercent', 'merchantPrice', 'merchantDiscountPercent',
+            'stock', 'markedOutOfStock', 'specs', 'warranty', 'description',
+            'imageUrl', 'featured', 'updatedAt'
           ]) ||
           incoming().diff(existing()).affectedKeys().hasOnly([
             'stock', 'markedOutOfStock', 'updatedAt'
+          ]) ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'customerDiscountPercent', 'merchantDiscountPercent', 'updatedAt'
           ])
         );
       allow delete: if isAdmin() && isValidId(productId);
@@ -247,14 +308,68 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // Orders collection (PII isolated to admin reads; shoppers can create pending orders)
-    match /orders/{orderId} {
-      allow get: if isValidId(orderId) && isAdmin();
+    // Registered customers & merchants (PII isolated; admin controls merchant approval)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (
+        isAdmin() ||
+        (isSignedIn() && request.auth.uid == userId)
+      );
       allow list: if isAdmin();
+      allow create: if isSignedIn() &&
+        request.auth.uid == userId &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().role == 'customer' &&
+        incoming().merchantStatus == (incoming().requestedRole == 'merchant' ? 'pending' : 'none') &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'role', 'merchantStatus', 'updatedAt'
+            ])
+          ) ||
+          (
+            isSignedIn() &&
+            request.auth.uid == userId &&
+            incoming().role == existing().role &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'phone', 'city', 'address', 'companyName',
+              'requestedRole', 'merchantStatus', 'updatedAt'
+            ]) &&
+            (
+              incoming().merchantStatus == existing().merchantStatus ||
+              (incoming().requestedRole == 'merchant' && existing().role != 'merchant' && incoming().merchantStatus == 'pending') ||
+              (incoming().requestedRole == 'customer' && existing().role == 'customer' && incoming().merchantStatus == 'none')
+            )
+          )
+        );
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    // Orders collection (PII isolated to owner & admin reads; shoppers can create pending orders)
+    match /orders/{orderId} {
+      allow get: if isValidId(orderId) && (
+        isAdmin() ||
+        (isSignedIn() && 'userId' in existing() && existing().userId == request.auth.uid)
+      );
+      allow list: if isAdmin() || (
+        isSignedIn() &&
+        'userId' in resource.data &&
+        resource.data.userId == request.auth.uid
+      );
       allow create: if isValidId(orderId) &&
         isValidOrder(incoming(), orderId) &&
         incoming().status == 'pending' &&
-        incoming().createdAt == request.time;
+        incoming().createdAt == request.time &&
+        (!('userId' in incoming()) || incoming().userId == '' || (isSignedIn() && incoming().userId == request.auth.uid)) &&
+        (!('priceTier' in incoming()) || incoming().priceTier == 'customer' || isApprovedMerchant());
       allow update: if isAdmin() &&
         isValidId(orderId) &&
         isValidOrder(incoming(), orderId) &&

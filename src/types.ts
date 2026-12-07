@@ -6,12 +6,19 @@ export interface CategoryItem {
   createdAt: string;
 }
 
+export type UserRole = 'customer' | 'merchant';
+export type MerchantStatus = 'none' | 'pending' | 'approved' | 'rejected';
+export type PriceTier = 'customer' | 'merchant';
+
 export interface Product {
   id: string;
   name: string;
   sku: string;
   category: ProductCategory;
   price: number;
+  customerDiscountPercent?: number;
+  merchantPrice?: number;
+  merchantDiscountPercent?: number;
   stock: number;
   markedOutOfStock: boolean;
   specs: string;
@@ -28,6 +35,9 @@ export interface ProductPayload {
   sku: string;
   category: ProductCategory;
   price: number;
+  customerDiscountPercent: number;
+  merchantPrice: number;
+  merchantDiscountPercent: number;
   stock: number;
   markedOutOfStock: boolean;
   specs: string;
@@ -35,6 +45,21 @@ export interface ProductPayload {
   description: string;
   imageUrl: string;
   featured: boolean;
+}
+
+export interface UserProfile {
+  uid: string;
+  email: string;
+  displayName: string;
+  phone: string;
+  city: string;
+  address: string;
+  companyName: string;
+  role: UserRole;
+  requestedRole: UserRole;
+  merchantStatus: MerchantStatus;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface CartItem {
@@ -55,6 +80,8 @@ export interface OrderItem {
 export interface Order {
   id: string;
   orderNumber: string;
+  userId?: string;
+  priceTier?: PriceTier;
   customerName: string;
   phone: string;
   address: string;

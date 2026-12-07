@@ -53,6 +53,15 @@
         "price": {
           "type": "number"
         },
+        "customerDiscountPercent": {
+          "type": "number"
+        },
+        "merchantPrice": {
+          "type": "number"
+        },
+        "merchantDiscountPercent": {
+          "type": "number"
+        },
         "stock": {
           "type": "integer"
         },
@@ -108,7 +117,7 @@
     },
     "Order": {
       "title": "Order",
-      "description": "Customer checkout order with PII isolated for admin-only reads",
+      "description": "Customer checkout order with PII isolated for owner and admin reads",
       "type": "object",
       "properties": {
         "id": {
@@ -121,6 +130,15 @@
           "type": "string",
           "minLength": 3,
           "maxLength": 30
+        },
+        "userId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^$|^[a-zA-Z0-9_-]+$"
+        },
+        "priceTier": {
+          "type": "string",
+          "enum": ["customer", "merchant"]
         },
         "customerName": {
           "type": "string",
@@ -181,6 +199,79 @@
         "total",
         "status",
         "createdAt"
+      ]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Registered customer or merchant profile with admin-controlled merchant approval",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 24,
+          "pattern": "^$|^[0-9+()\\s-]+$"
+        },
+        "city": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "address": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "companyName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "role": {
+          "type": "string",
+          "enum": ["customer", "merchant"]
+        },
+        "requestedRole": {
+          "type": "string",
+          "enum": ["customer", "merchant"]
+        },
+        "merchantStatus": {
+          "type": "string",
+          "enum": ["none", "pending", "approved", "rejected"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "displayName",
+        "phone",
+        "city",
+        "address",
+        "companyName",
+        "role",
+        "requestedRole",
+        "merchantStatus",
+        "createdAt",
+        "updatedAt"
       ]
     },
     "AdminUser": {
@@ -297,9 +388,13 @@
       "schema": { "$ref": "#/entities/StoreSettings" },
       "description": "Public store settings document (/settings/public) managed exclusively by admin"
     },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Registered customer and merchant profiles; PII isolated to owner and admin, merchant approval admin-only"
+    },
     "/orders/{orderId}": {
       "schema": { "$ref": "#/entities/Order" },
-      "description": "Customer orders; publicly creatable on checkout, strictly admin-readable and admin-updatable"
+      "description": "Customer orders; publicly creatable on checkout, readable by owner or admin, updatable only by admin"
     },
     "/admins/{userId}": {
       "schema": { "$ref": "#/entities/AdminUser" },

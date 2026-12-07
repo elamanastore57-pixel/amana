@@ -607,6 +607,21 @@ function validateProductBody(
     ? 'general'
     : '';
   const price = Number(raw.price);
+  const rawCustDisc = Number(raw.customerDiscountPercent);
+  const customerDiscountPercent =
+    Number.isFinite(rawCustDisc) && rawCustDisc > 0
+      ? Math.min(95, Math.round(rawCustDisc * 100) / 100)
+      : 0;
+  const rawMerchPrice = Number(raw.merchantPrice);
+  const merchantPrice =
+    Number.isFinite(rawMerchPrice) && rawMerchPrice > 0
+      ? Math.min(1_000_000, Math.round(rawMerchPrice * 100) / 100)
+      : 0;
+  const rawMerchDisc = Number(raw.merchantDiscountPercent);
+  const merchantDiscountPercent =
+    Number.isFinite(rawMerchDisc) && rawMerchDisc > 0
+      ? Math.min(95, Math.round(rawMerchDisc * 100) / 100)
+      : 0;
   const stock = Number(raw.stock);
   const markedOutOfStock = Boolean(raw.markedOutOfStock);
   const specs = sanitizeText(raw.specs, 120);
@@ -638,6 +653,9 @@ function validateProductBody(
       sku,
       category,
       price: Math.round(price * 100) / 100,
+      customerDiscountPercent,
+      merchantPrice,
+      merchantDiscountPercent,
       stock: markedOutOfStock ? 0 : stock,
       markedOutOfStock: markedOutOfStock || stock === 0,
       specs,

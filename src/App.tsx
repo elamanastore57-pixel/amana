@@ -4,10 +4,12 @@ import { Header, type ActiveView, type ThemeMode } from './components/Header';
 import { StorefrontView } from './components/StorefrontView';
 import { ADMIN_EMAIL } from './firebase';
 import {
+  ensureUserProfileOnAuth,
   subscribeCategories,
   subscribeContacts,
   subscribeProducts,
   subscribePublicSettings,
+  subscribeUserProfile,
 } from './services/firestoreStore';
 import type {
   CartItem,
@@ -15,14 +17,19 @@ import type {
   Product,
   ProductCategory,
   StoreContact,
+  UserProfile,
 } from './types';
 import {
   DEFAULT_STORE_CONTACTS,
   getCategoryName,
   getPrimarySalesContact,
   isProductOutOfStock,
+  resolveProductPricing,
 } from './utils/format';
 
+const AccountModal = lazy(() =>
+  import('./components/AccountModal').then((m) => ({ default: m.AccountModal }))
+);
 const AdminDashboard = lazy(() =>
   import('./components/AdminDashboard').then((m) => ({ default: m.AdminDashboard }))
 );
@@ -36,7 +43,9 @@ const ProductDetailModal = lazy(() =>
 );
 
 interface AuthUserSummary {
+  uid: string;
   email: string | null;
+  displayName: string | null;
   emailVerified: boolean;
 }
 
@@ -89,7 +98,7 @@ function buildProductSchema(
     },
     offers: {
       '@type': 'Offer',
-      price: p.price,
+      price: resolveProductPricing(p, false).finalPrice,
       priceCurrency: 'EGP',
       itemCondition: 'https://schema.org/NewCondition',
       availability: isProductOutOfStock(p)
@@ -154,9 +163,11 @@ export default function App() {
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
   const [cart, setCart] = useState<CartItem[]>([]);
   const [cartOpen, setCartOpen] = useState(false);
+  const [accountOpen, setAccountOpen] = useState(false);
 
   const [authReady, setAuthReady] = useState(false);
   const [currentUser, setCurrentUser] = useState<AuthUserSummary | null>(null);
+  const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
 
   const [theme, setTheme] = useState<ThemeMode>(() => {
     try {
@@ -180,20 +191,33 @@ export default function App() {
     }
   }, [theme]);
 
-  // Lazy-load Firebase Auth only when Admin view is opened (saves ~100KB+ JS on initial load)
+  // Restore Firebase Auth session (customers, merchants & admin) asynchronously
   useEffect(() => {
-    if (activeView !== 'admin') return;
     let active = true;
     let unsubAuth: (() => void) | undefined;
 
     void import('./firebaseAuth').then(({ auth, onAuthStateChanged }) => {
       if (!active) return;
       unsubAuth = onAuthStateChanged(auth, (user) => {
-        setCurrentUser(
-          user
-            ? { email: user.email, emailVerified: user.emailVerified }
-            : null
-        );
+        if (user) {
+          setCurrentUser({
+            uid: user.uid,
+            email: user.email,
+            displayName: user.displayName,
+            emailVerified: user.emailVerified,
+          });
+          if (user.email !== ADMIN_EMAIL) {
+            void ensureUserProfileOnAuth({
+              uid: user.uid,
+              email: user.email || '',
+              displayName:
+                user.displayName || user.email?.split('@')[0] || 'عميل الأمانة',
+            }).catch(() => {});
+          }
+        } else {
+          setCurrentUser(null);
+          setUserProfile(null);
+        }
         setAuthReady(true);
       });
     });
@@ -202,7 +226,25 @@ export default function App() {
       active = false;
       if (unsubAuth) unsubAuth();
     };
-  }, [activeView]);
+  }, []);
+
+  // Subscribe to signed-in user's profile (role & merchant approval status)
+  useEffect(() => {
+    if (!currentUser?.uid) {
+      setUserProfile(null);
+      return;
+    }
+    const unsub = subscribeUserProfile(
+      currentUser.uid,
+      (profile) => {
+        setUserProfile(profile);
+      },
+      () => {
+        // Ignore until /users rule is published
+      }
+    );
+    return () => unsub();
+  }, [currentUser?.uid]);
 
   // Subscribe to real-time Firestore catalog (cached locally for instant repeat loads)
   useEffect(() => {
@@ -477,6 +519,13 @@ export default function App() {
       currentUser.email === ADMIN_EMAIL
   );
 
+  const isApprovedMerchant = Boolean(
+    currentUser &&
+      userProfile &&
+      userProfile.role === 'merchant' &&
+      userProfile.merchantStatus === 'approved'
+  );
+
   const signOutIfLoaded = () => {
     void import('./firebaseAuth').then(({ auth, signOut }) => {
       if (auth.currentUser) {
@@ -488,15 +537,16 @@ export default function App() {
   const openAdminRequireLogin = () => {
     // Sign out on every entry so admin authentication is always required fresh
     setCurrentUser(null);
-    setAuthReady(false);
+    setUserProfile(null);
     signOutIfLoaded();
     setActiveView('admin');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const exitAdminToStore = (cat: ProductCategory | 'all' = 'all') => {
-    if (activeView === 'admin') {
+    if (activeView === 'admin' && isAdminAuthenticated) {
       setCurrentUser(null);
+      setUserProfile(null);
       signOutIfLoaded();
     }
     setActiveView('store');
@@ -564,9 +614,13 @@ export default function App() {
         categories={categories}
         cartCount={cartCount}
         theme={theme}
+        isSignedIn={Boolean(currentUser && currentUser.email !== ADMIN_EMAIL)}
+        isApprovedMerchant={isApprovedMerchant}
+        accountName={userProfile?.displayName || currentUser?.displayName || null}
         onToggleTheme={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
         onSelectStore={(cat = 'all') => exitAdminToStore(cat)}
         onOpenCart={() => setCartOpen(true)}
+        onOpenAccount={() => setAccountOpen(true)}
       />
 
       <div className="flex-1">
@@ -578,6 +632,9 @@ export default function App() {
             loading={loading}
             activeCategory={activeCategory}
             searchQuery={searchQuery}
+            isApprovedMerchant={isApprovedMerchant}
+            userProfile={userProfile}
+            isSignedIn={Boolean(currentUser && currentUser.email !== ADMIN_EMAIL)}
             onSearchChange={(q) => {
               setSearchQuery(q);
               syncUrlParams({ query: q }, false);
@@ -596,6 +653,7 @@ export default function App() {
             }}
             onAddToCart={(p) => handleAddToCart(p, 1)}
             onOpenAdmin={openAdminRequireLogin}
+            onOpenAccount={() => setAccountOpen(true)}
           />
         ) : (
           <Suspense
@@ -631,6 +689,7 @@ export default function App() {
             inCartQty={
               cart.find((item) => item.productId === selectedProduct.id)?.quantity ?? 0
             }
+            isApprovedMerchant={isApprovedMerchant}
             onClose={() => {
               setSelectedProduct(null);
               syncUrlParams({ productId: null }, true);
@@ -648,10 +707,25 @@ export default function App() {
             items={cart}
             products={products}
             primaryContact={primaryContact}
+            isApprovedMerchant={isApprovedMerchant}
+            userProfile={userProfile}
             onClose={() => setCartOpen(false)}
             onUpdateQty={handleUpdateCartQty}
             onRemoveItem={handleRemoveCartItem}
             onClearCart={() => setCart([])}
+          />
+        </Suspense>
+      )}
+
+      {/* Customer & Merchant Account Modal */}
+      {accountOpen && (
+        <Suspense fallback={null}>
+          <AccountModal
+            open={accountOpen}
+            authUser={currentUser}
+            userProfile={userProfile}
+            onClose={() => setAccountOpen(false)}
+            onProfileEnsured={(profile) => setUserProfile(profile)}
           />
         </Suspense>
       )}

@@ -11,10 +11,11 @@ import {
   X,
 } from 'lucide-react';
 import { createOrderDoc } from '../services/firestoreStore';
-import type { CartItem, Order, Product, StoreContact } from '../types';
+import type { CartItem, Order, Product, StoreContact, UserProfile } from '../types';
 import {
   formatPrice,
   isProductOutOfStock,
+  resolveProductPricing,
   toWhatsappUrl,
 } from '../utils/format';
 import { ProductImage } from './ProductImage';
@@ -24,6 +25,8 @@ interface CartDrawerProps {
   items: CartItem[];
   products: Product[];
   primaryContact: StoreContact | null;
+  isApprovedMerchant: boolean;
+  userProfile: UserProfile | null;
   onClose: () => void;
   onUpdateQty: (productId: string, nextQty: number) => void;
   onRemoveItem: (productId: string) => void;
@@ -31,22 +34,102 @@ interface CartDrawerProps {
 }
 
 function normalizeArabicDigits(value: string): string {
-  return value.replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)));
+  return value
+    .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)));
+}
+
+function CartQuantityInput({
+  value,
+  max,
+  disabled,
+  productName,
+  onCommit,
+}: {
+  value: number;
+  max: number;
+  disabled?: boolean;
+  productName: string;
+  onCommit: (nextQty: number) => void;
+}) {
+  const [draft, setDraft] = useState(String(value));
+
+  useEffect(() => {
+    setDraft(String(value));
+  }, [value]);
+
+  const commitDraft = () => {
+    const cleaned = normalizeArabicDigits(draft).replace(/\D/g, '');
+    if (!cleaned) {
+      setDraft(String(value));
+      return;
+    }
+    const parsed = parseInt(cleaned, 10);
+    if (!Number.isFinite(parsed) || parsed < 1) {
+      setDraft(String(value));
+      return;
+    }
+    const clamped = Math.min(Math.max(1, max), parsed);
+    setDraft(String(clamped));
+    if (clamped !== value) {
+      onCommit(clamped);
+    }
+  };
+
+  return (
+    <input
+      type="text"
+      inputMode="numeric"
+      pattern="[0-9]*"
+      disabled={disabled}
+      value={draft}
+      aria-label={`كمية ${productName}`}
+      onFocus={(e) => e.currentTarget.select()}
+      onChange={(e) => {
+        const digitsOnly = normalizeArabicDigits(e.target.value).replace(/\D/g, '');
+        if (!digitsOnly) {
+          setDraft('');
+          return;
+        }
+        const parsed = parseInt(digitsOnly, 10);
+        if (!Number.isFinite(parsed)) return;
+        if (parsed === 0) {
+          setDraft('');
+          return;
+        }
+        const clamped = Math.min(Math.max(1, max), parsed);
+        setDraft(String(clamped));
+        if (clamped !== value) {
+          onCommit(clamped);
+        }
+      }}
+      onBlur={commitDraft}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          commitDraft();
+          e.currentTarget.blur();
+        }
+      }}
+      className="w-12 h-9 text-center text-xs font-mono tabular-nums font-bold text-[#0F172A] dark:text-white bg-transparent border-x border-[#CBD5E1] dark:border-[#2B4C8C] focus:outline-none focus:bg-white dark:focus:bg-[#0F2444] disabled:opacity-50"
+    />
+  );
 }
 
 function buildCartWhatsappMessage(
-  resolvedItems: { product: Product; quantity: number }[],
+  resolvedItems: { product: Product; quantity: number; unitPrice: number }[],
   subtotal: number,
   shippingFee: number,
-  total: number
+  total: number,
+  isApprovedMerchant: boolean
 ): string {
   const lines = [
-    'السلام عليكم — طلب جديد من متجر الأمانة للأدوات الكهربائية والإضاءة الحديثة:',
+    `السلام عليكم — طلب جديد${isApprovedMerchant ? ' (تاجر)' : ''} من متجر الأمانة للأدوات الكهربائية والإضاءة الحديثة:`,
     '',
     ...resolvedItems.map(
-      ({ product, quantity }, i) =>
-        `${i + 1}. ${product.name} (${product.sku}) — الكمية: ${quantity} × ${product.price} ج.م = ${
-          product.price * quantity
+      ({ product, quantity, unitPrice }, i) =>
+        `${i + 1}. ${product.name} (${product.sku}) — الكمية: ${quantity} × ${unitPrice} ج.م = ${
+          Math.round(unitPrice * quantity * 100) / 100
         } ج.م`
     ),
     '',
@@ -59,7 +142,7 @@ function buildCartWhatsappMessage(
 
 function buildConfirmedOrderWhatsappMessage(order: Order): string {
   const lines = [
-    `طلب جديد رقم: ${order.orderNumber} — متجر الأمانة للأدوات الكهربائية والإضاءة الحديثة`,
+    `طلب جديد رقم: ${order.orderNumber}${order.priceTier === 'merchant' ? ' (حساب تاجر)' : ''} — متجر الأمانة للأدوات الكهربائية والإضاءة الحديثة`,
     '',
     `العميل: ${order.customerName}`,
     `الهاتف: ${order.phone}`,
@@ -70,7 +153,7 @@ function buildConfirmedOrderWhatsappMessage(order: Order): string {
     ...order.items.map(
       (item, i) =>
         `${i + 1}. ${item.name} (${item.sku}) — الكمية: ${item.quantity} × ${item.price} ج.م = ${
-          item.price * item.quantity
+          Math.round(item.price * item.quantity * 100) / 100
         } ج.م`
     ),
     '',
@@ -104,6 +187,8 @@ export function CartDrawer({
   items,
   products,
   primaryContact,
+  isApprovedMerchant,
+  userProfile,
   onClose,
   onUpdateQty,
   onRemoveItem,
@@ -120,7 +205,7 @@ export function CartDrawer({
   const [confirmedOrder, setConfirmedOrder] = useState<Order | null>(null);
   const [copied, setCopied] = useState(false);
 
-  // Reset to cart view cleanly whenever drawer reopens
+  // Reset to cart view cleanly whenever drawer reopens & prefill saved profile delivery fields
   useEffect(() => {
     if (open) {
       setErrorMsg('');
@@ -128,8 +213,14 @@ export function CartDrawer({
       if (step !== 'confirmed') {
         setStep('cart');
       }
+      if (userProfile) {
+        setCustomerName((prev) => prev || userProfile.displayName || '');
+        setPhone((prev) => prev || userProfile.phone || '');
+        setCity((prev) => prev || userProfile.city || '');
+        setAddress((prev) => prev || userProfile.address || '');
+      }
     }
-  }, [open]);
+  }, [open, userProfile]);
 
   if (!open) return null;
 
@@ -139,14 +230,27 @@ export function CartDrawer({
   const resolvedItems = items
     .map((item) => {
       const product = products.find((p) => p.id === item.productId);
-      return product ? { ...item, product } : null;
+      if (!product) return null;
+      const pricing = resolveProductPricing(product, isApprovedMerchant);
+      return { ...item, product, pricing, unitPrice: pricing.finalPrice };
     })
-    .filter((x): x is { productId: string; quantity: number; product: Product } => x !== null);
+    .filter(
+      (
+        x
+      ): x is {
+        productId: string;
+        quantity: number;
+        product: Product;
+        pricing: ReturnType<typeof resolveProductPricing>;
+        unitPrice: number;
+      } => x !== null
+    );
 
-  const subtotal = resolvedItems.reduce(
-    (sum, item) => sum + item.product.price * item.quantity,
-    0
-  );
+  const subtotal =
+    Math.round(
+      resolvedItems.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0) *
+        100
+    ) / 100;
   const shippingFee = resolvedItems.length > 0 ? 60 : 0;
   const total = subtotal + shippingFee;
 
@@ -154,7 +258,13 @@ export function CartDrawer({
     ? resolvedItems.length > 0
       ? toWhatsappUrl(
           activeWhatsappPhone,
-          buildCartWhatsappMessage(resolvedItems, subtotal, shippingFee, total)
+          buildCartWhatsappMessage(
+            resolvedItems,
+            subtotal,
+            shippingFee,
+            total,
+            isApprovedMerchant
+          )
         )
       : toWhatsappUrl(activeWhatsappPhone)
     : '';
@@ -220,6 +330,9 @@ export function CartDrawer({
     setSubmitting(true);
     try {
       const savedOrder = await createOrderDoc({
+        userId: userProfile?.uid,
+        priceTier: isApprovedMerchant ? 'merchant' : 'customer',
+        isApprovedMerchant,
         customerName: cleanName,
         phone: cleanPhone,
         city: cleanCity,
@@ -384,7 +497,7 @@ export function CartDrawer({
           <>
             <div className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-4">
               <div className="divide-y divide-[#E2E8F0] dark:divide-[#1E3A8A]">
-                {resolvedItems.map(({ product, quantity }) => {
+                {resolvedItems.map(({ product, quantity, pricing, unitPrice }) => {
                   const out = isProductOutOfStock(product);
                   return (
                     <div key={product.id} className="py-4 flex gap-4">
@@ -410,12 +523,24 @@ export function CartDrawer({
                             <Trash2 className="w-4 h-4" />
                           </button>
                         </div>
-                        <p className="text-sm font-mono tabular-nums font-bold text-[#1E3A8A] dark:text-[#93C5FD] mt-1">
-                          {formatPrice(product.price)}
-                        </p>
+                        <div className="flex flex-wrap items-baseline gap-2 mt-1">
+                          <p className="text-sm font-mono tabular-nums font-bold text-[#1E3A8A] dark:text-[#93C5FD]">
+                            {formatPrice(unitPrice)}
+                          </p>
+                          {pricing.hasDiscount && (
+                            <span className="text-xs font-mono tabular-nums text-[#94A3B8] line-through">
+                              {formatPrice(pricing.basePrice)}
+                            </span>
+                          )}
+                          {pricing.isMerchantTier && (
+                            <span className="text-[10px] font-bold text-[#15803D] dark:text-[#4ADE80]">
+                              سعر التاجر
+                            </span>
+                          )}
+                        </div>
 
                         <div className="flex items-center justify-between mt-3">
-                          <div className="inline-flex items-center border border-[#CBD5E1] dark:border-[#2B4C8C] rounded-lg bg-[#F8FAFC] dark:bg-[#132B52]">
+                          <div className="inline-flex items-center border border-[#CBD5E1] dark:border-[#2B4C8C] rounded-lg bg-[#F8FAFC] dark:bg-[#132B52] overflow-hidden">
                             <button
                               type="button"
                               onClick={() => onUpdateQty(product.id, quantity - 1)}
@@ -424,9 +549,13 @@ export function CartDrawer({
                             >
                               <Minus className="w-3.5 h-3.5" />
                             </button>
-                            <span className="w-8 text-center text-xs font-mono tabular-nums font-bold text-[#0F172A] dark:text-white">
-                              {quantity}
-                            </span>
+                            <CartQuantityInput
+                              value={quantity}
+                              max={product.stock}
+                              disabled={out}
+                              productName={product.name}
+                              onCommit={(nextQty) => onUpdateQty(product.id, nextQty)}
+                            />
                             <button
                               type="button"
                               disabled={out || quantity >= product.stock}
