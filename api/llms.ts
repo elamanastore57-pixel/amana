@@ -64,12 +64,12 @@ export default async function handler(req: HttpReqLike, res: HttpResLike): Promi
         p.markedOutOfStock || p.stock <= 0
           ? 'الكمية منتهية حالياً'
           : `متوفر (${p.stock} قطعة)`;
-      const link = `${origin}/?product=${encodeURIComponent(p.id)}`;
+      const link = `${origin}/product/${encodeURIComponent(p.id)}`;
       if (isFull) {
         lines.push(`### ${p.name}`);
         lines.push(`- الرابط: ${link}`);
         lines.push(`- القسم: ${catName}`);
-        lines.push(`- السعر: ${p.price} ج.م`);
+        lines.push(`- السعر: عند الطلب والتواصل مع المبيعات (متاح بالقطعة والكرتونة)`);
         lines.push(`- الكود (SKU): ${p.sku}`);
         lines.push(`- التوفر: ${status}`);
         lines.push(`- الضمان: ${p.warranty}`);
@@ -79,7 +79,7 @@ export default async function handler(req: HttpReqLike, res: HttpResLike): Promi
       } else {
         const specsPart = p.specs ? ` | ${p.specs}` : '';
         lines.push(
-          `- [${p.name}](${link}) (${catName} · ${p.sku}) — ${p.price} ج.م — ${status}${specsPart}`
+          `- [${p.name}](${link}) (${catName} · ${p.sku}) — السعر عند الطلب (قطعة / كرتونة) — ${status}${specsPart}`
         );
       }
     }

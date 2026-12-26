@@ -18,7 +18,22 @@
       "destination": "/api/robots"
     },
     {
-      "source": "/((?!api/|sitemap\\.xml|llms\\.txt|llms-full\\.txt|robots\\.txt|favicon\\.svg|assets/|src/assets/).*)",
+      "source": "/product/:id",
+      "has": [
+        {
+          "type": "header",
+          "key": "user-agent",
+          "value": ".*(facebookexternalhit|Facebot|Twitterbot|WhatsApp|TelegramBot|LinkedInBot|Slackbot|Discordbot|Pinterest|Googlebot|bingbot|Applebot).*"
+        }
+      ],
+      "destination": "/api/product?id=:id"
+    },
+    {
+      "source": "/product-image/:file",
+      "destination": "/api/product-image?file=:file"
+    },
+    {
+      "source": "/((?!api/|product-image/|sitemap\\.xml|llms\\.txt|llms-full\\.txt|robots\\.txt|favicon\\.svg|assets/|src/assets/).*)",
       "destination": "/index.html"
     }
   ],

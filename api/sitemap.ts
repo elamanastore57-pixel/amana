@@ -103,7 +103,7 @@ export default async function handler(req: HttpReqLike, res: HttpResLike): Promi
     // Individual product URLs (automatically includes daily new uploads)
     for (const prod of products) {
       if (urls.length >= 45000) break;
-      const loc = `${origin}/?product=${encodeURIComponent(prod.id)}`;
+      const loc = `${origin}/product/${encodeURIComponent(prod.id)}`;
       if (seenLocs.has(loc)) continue;
       seenLocs.add(loc);
 

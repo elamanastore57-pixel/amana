@@ -25,6 +25,7 @@ import type {
   PriceTier,
   Product,
   ProductPayload,
+  PurchaseUnit,
   StoreContact,
   StoreContactPayload,
   UserProfile,
@@ -32,9 +33,12 @@ import type {
 } from '../types';
 import {
   DEFAULT_STORE_CONTACTS,
+  PURCHASE_UNIT_LABELS,
   clampDiscountPercent,
   normalizePhoneInput,
+  resolveOrderItemUnit,
   resolveProductPricing,
+  stripOrderItemUnitSuffix,
 } from '../utils/format';
 
 const ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
@@ -169,7 +173,12 @@ function mapOrderDoc(d: { id: string; data: () => Record<string, unknown> }): Or
     address: typeof data.address === 'string' ? data.address : '',
     city: typeof data.city === 'string' ? data.city : '',
     notes: typeof data.notes === 'string' ? data.notes : '',
-    items: Array.isArray(data.items) ? (data.items as OrderItem[]) : [],
+    items: Array.isArray(data.items)
+      ? (data.items as OrderItem[]).map((item) => ({
+          ...item,
+          unit: resolveOrderItemUnit(item),
+        }))
+      : [],
     subtotal: Number(data.subtotal) || 0,
     shippingFee: Number(data.shippingFee) || 60,
     total: Number(data.total) || 0,
@@ -587,7 +596,7 @@ export async function createOrderDoc(input: {
   city: string;
   address: string;
   notes: string;
-  items: { product: Product; quantity: number }[];
+  items: { product: Product; quantity: number; unit: PurchaseUnit }[];
 }): Promise<Order> {
   const customerName = sanitizeText(input.customerName, 100);
   const phone = sanitizeText(input.phone, 30);
@@ -599,24 +608,30 @@ export async function createOrderDoc(input: {
   const priceTier: PriceTier =
     input.isApprovedMerchant && input.priceTier === 'merchant' ? 'merchant' : 'customer';
 
-  const items: OrderItem[] = input.items.slice(0, 30).map(({ product, quantity }) => {
+  const firestoreItems = input.items.slice(0, 30).map(({ product, quantity, unit }) => {
+    const safeUnit: PurchaseUnit = unit === 'carton' ? 'carton' : 'piece';
+    const unitSuffix = ` (${PURCHASE_UNIT_LABELS[safeUnit]})`;
+    const baseName = stripOrderItemUnitSuffix(sanitizeText(product.name, 140));
+    const maxBaseLen = 140 - unitSuffix.length;
+    const truncatedName =
+      baseName.length > maxBaseLen ? baseName.slice(0, maxBaseLen).trim() : baseName;
     const pricing = resolveProductPricing(product, Boolean(input.isApprovedMerchant));
     return {
       productId: sanitizeText(product.id, 64),
-      name: sanitizeText(product.name, 140),
+      name: `${truncatedName}${unitSuffix}`,
       sku: sanitizeText(product.sku, 50) || 'SKU',
       price: pricing.finalPrice,
       quantity: Math.max(1, Math.min(99, Math.floor(quantity))),
     };
   });
 
-  if (items.length === 0) {
+  if (firestoreItems.length === 0) {
     throw new Error('سلة المشتريات فارغة.');
   }
 
   const subtotal =
     Math.round(
-      items.reduce((sum, item) => sum + item.price * item.quantity, 0) * 100
+      firestoreItems.reduce((sum, item) => sum + item.price * item.quantity, 0) * 100
     ) / 100;
   const shippingFee = 60;
   const total = subtotal + shippingFee;
@@ -624,6 +639,11 @@ export async function createOrderDoc(input: {
   const id = `ord-${crypto.randomUUID().slice(0, 8)}`;
   const orderNumber = `AM-${Math.floor(10000 + Math.random() * 90000)}`;
   const path = `orders/${id}`;
+
+  const returnItems: OrderItem[] = firestoreItems.map((item, idx) => ({
+    ...item,
+    unit: input.items[idx]?.unit === 'carton' ? 'carton' : 'piece',
+  }));
 
   try {
     await setDoc(doc(db, 'orders', id), {
@@ -636,7 +656,7 @@ export async function createOrderDoc(input: {
       address,
       city,
       notes,
-      items,
+      items: firestoreItems,
       subtotal,
       shippingFee,
       total,
@@ -653,7 +673,7 @@ export async function createOrderDoc(input: {
       address,
       city,
       notes,
-      items,
+      items: returnItems,
       subtotal,
       shippingFee,
       total,

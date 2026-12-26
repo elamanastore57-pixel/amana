@@ -1,4 +1,5 @@
 import { Suspense, lazy, useEffect, useState } from 'react';
+import { MotionConfig } from 'motion/react';
 import { FloatingContactButtons } from './components/FloatingContactButtons';
 import { Header, type ActiveView, type ThemeMode } from './components/Header';
 import { StorefrontView } from './components/StorefrontView';
@@ -16,15 +17,18 @@ import type {
   CategoryItem,
   Product,
   ProductCategory,
+  PurchaseUnit,
   StoreContact,
   UserProfile,
 } from './types';
 import {
   DEFAULT_STORE_CONTACTS,
+  PURCHASE_UNIT_LABELS,
   getCategoryName,
   getPrimarySalesContact,
+  getProductImageShareUrl,
+  getProductPagePath,
   isProductOutOfStock,
-  resolveProductPricing,
 } from './utils/format';
 
 const AccountModal = lazy(() =>
@@ -36,9 +40,9 @@ const AdminDashboard = lazy(() =>
 const CartDrawer = lazy(() =>
   import('./components/CartDrawer').then((m) => ({ default: m.CartDrawer }))
 );
-const ProductDetailModal = lazy(() =>
-  import('./components/ProductDetailModal').then((m) => ({
-    default: m.ProductDetailModal,
+const ProductPage = lazy(() =>
+  import('./components/ProductPage').then((m) => ({
+    default: m.ProductPage,
   }))
 );
 
@@ -65,32 +69,19 @@ function setMetaContent(selector: string, attrName: 'name' | 'property', attrVal
   el.content = content;
 }
 
-function resolveSchemaImageUrl(imageUrl: string, origin: string): string {
-  if (!imageUrl || imageUrl.startsWith('data:')) {
-    return `${origin}/favicon.svg`;
-  }
-  if (imageUrl.startsWith('http://') || imageUrl.startsWith('https://')) {
-    return imageUrl;
-  }
-  if (imageUrl.startsWith('/')) {
-    return `${origin}${imageUrl}`;
-  }
-  return `${origin}/favicon.svg`;
-}
-
 function buildProductSchema(
   p: Product,
   categories: CategoryItem[],
   origin: string
 ): Record<string, unknown> {
-  const productUrl = `${origin}/?product=${encodeURIComponent(p.id)}`;
+  const productUrl = `${origin}${getProductPagePath(p.id)}`;
   return {
     '@type': 'Product',
     name: p.name,
     sku: p.sku,
     category: getCategoryName(categories, p.category),
     description: p.description || p.specs || `${p.name} من الأمانة للأدوات الكهربائية والإضاءة الحديثة`,
-    image: resolveSchemaImageUrl(p.imageUrl, origin),
+    image: getProductImageShareUrl(p, origin),
     url: productUrl,
     brand: {
       '@type': 'Brand',
@@ -98,7 +89,6 @@ function buildProductSchema(
     },
     offers: {
       '@type': 'Offer',
-      price: resolveProductPricing(p, false).finalPrice,
       priceCurrency: 'EGP',
       itemCondition: 'https://schema.org/NewCondition',
       availability: isProductOutOfStock(p)
@@ -137,10 +127,13 @@ function readUrlState(): {
   query: string;
 } {
   try {
+    const pathMatch = window.location.pathname.match(/^\/product\/([^/?#]+)\/?$/);
     const params = new URLSearchParams(window.location.search);
+    const pathProductId = pathMatch ? decodeURIComponent(pathMatch[1]).trim() : '';
+    const queryProductId = params.get('product')?.trim() || '';
     return {
       category: (params.get('category') || 'all').trim() || 'all',
-      productId: params.get('product')?.trim() || null,
+      productId: pathProductId || queryProductId || null,
       query: params.get('q') || '',
     };
   } catch {
@@ -163,7 +156,11 @@ export default function App() {
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
   const [cart, setCart] = useState<CartItem[]>([]);
   const [cartOpen, setCartOpen] = useState(false);
+  const [cartInitialStep, setCartInitialStep] = useState<'cart' | 'checkout'>('cart');
   const [accountOpen, setAccountOpen] = useState(false);
+  const [accountMounted, setAccountMounted] = useState(false);
+  const [accountLoginReason, setAccountLoginReason] = useState<'account' | 'checkout'>('account');
+  const [resumeCheckoutAfterAuth, setResumeCheckoutAfterAuth] = useState(false);
 
   const [authReady, setAuthReady] = useState(false);
   const [currentUser, setCurrentUser] = useState<AuthUserSummary | null>(null);
@@ -287,9 +284,13 @@ export default function App() {
             .map((item) => {
               const prod = nextProducts.find((p) => p.id === item.productId);
               if (!prod || isProductOutOfStock(prod)) return null;
+              const maxQty =
+                item.unit === 'carton'
+                  ? 99
+                  : Math.max(1, Math.min(99, prod.stock));
               return {
                 ...item,
-                quantity: Math.min(item.quantity, prod.stock),
+                quantity: Math.min(item.quantity, maxQty),
               };
             })
             .filter((x): x is CartItem => x !== null)
@@ -327,15 +328,23 @@ export default function App() {
     };
   }, []);
 
-  // Resolve deep-linked ?product=<id> once products load & keep popstate synced
+  // Resolve deep-linked /product/:id or ?product=<id> once products load & keep popstate synced
   useEffect(() => {
-    if (!pendingProductId || products.length === 0) return;
+    if (!pendingProductId || loading) return;
     const match = products.find((p) => p.id === pendingProductId);
     if (match) {
       setSelectedProduct(match);
+      try {
+        const targetPath = getProductPagePath(match.id);
+        if (window.location.pathname !== targetPath || window.location.search.includes('product=')) {
+          window.history.replaceState(null, '', targetPath);
+        }
+      } catch {
+        // ignore URL errors
+      }
     }
     setPendingProductId(null);
-  }, [pendingProductId, products]);
+  }, [pendingProductId, products, loading]);
 
   useEffect(() => {
     const onPopState = () => {
@@ -361,22 +370,22 @@ export default function App() {
   ) => {
     if (activeView === 'admin') return;
     try {
-      const url = new URL(window.location.href);
       const cat = next.category !== undefined ? next.category : activeCategory;
       const prod = next.productId !== undefined ? next.productId : selectedProduct?.id ?? null;
       const q = next.query !== undefined ? next.query : searchQuery;
 
-      if (cat && cat !== 'all') url.searchParams.set('category', cat);
-      else url.searchParams.delete('category');
+      let nextRelative: string;
+      if (prod) {
+        nextRelative = getProductPagePath(prod);
+      } else {
+        const params = new URLSearchParams();
+        if (cat && cat !== 'all') params.set('category', cat);
+        if (q.trim()) params.set('q', q.trim());
+        const qs = params.toString();
+        nextRelative = qs ? `/?${qs}` : '/';
+      }
 
-      if (prod) url.searchParams.set('product', prod);
-      else url.searchParams.delete('product');
-
-      if (q.trim()) url.searchParams.set('q', q.trim());
-      else url.searchParams.delete('q');
-
-      const nextRelative = `${url.pathname}${url.search}${url.hash}`;
-      const currentRelative = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+      const currentRelative = `${window.location.pathname}${window.location.search}`;
       if (nextRelative !== currentRelative) {
         if (push) {
           window.history.pushState(null, '', nextRelative);
@@ -408,14 +417,14 @@ export default function App() {
 
     if (selectedProduct) {
       const catName = getCategoryName(categories, selectedProduct.category);
-      canonicalUrl = `${origin}/?product=${encodeURIComponent(selectedProduct.id)}`;
+      canonicalUrl = `${origin}${getProductPagePath(selectedProduct.id)}`;
       pageTitle = `${selectedProduct.name} — ${catName} | الأمانة للأدوات الكهربائية`;
       pageDescription = `${
         selectedProduct.description || selectedProduct.specs || selectedProduct.name
-      } — السعر ${selectedProduct.price} ج.م (${
+      } — متاح بالقطعة والكرتونة (${
         selectedProduct.warranty || 'ضمان معتمد'
       }) مع الشحن لجميع محافظات مصر.`;
-      pageImage = resolveSchemaImageUrl(selectedProduct.imageUrl, origin);
+      pageImage = getProductImageShareUrl(selectedProduct, origin);
     } else if (activeCategory !== 'all' && activeCatName) {
       canonicalUrl = `${origin}/?category=${encodeURIComponent(activeCategory)}`;
       pageTitle = `${activeCatName} | الأمانة للأدوات الكهربائية والإضاءة الحديثة`;
@@ -470,7 +479,7 @@ export default function App() {
         '@type': 'ListItem',
         position: 3,
         name: selectedProduct.name,
-        item: `${origin}/?product=${encodeURIComponent(selectedProduct.id)}`,
+        item: `${origin}${getProductPagePath(selectedProduct.id)}`,
       });
     } else if (activeCategory !== 'all' && activeCatName) {
       breadcrumbItems.push({
@@ -556,47 +565,166 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const handleAddToCart = (product: Product, quantity = 1) => {
+  const isShopperSignedIn = Boolean(currentUser);
+
+  const openAccountModal = (reason: 'account' | 'checkout' = 'account') => {
+    setAccountLoginReason(reason);
+    setAccountMounted(true);
+    setAccountOpen(true);
+  };
+
+  const handleRequestLoginForCheckout = () => {
+    setCartOpen(false);
+    setResumeCheckoutAfterAuth(true);
+    openAccountModal('checkout');
+  };
+
+  const handleAuthSuccessForCheckout = () => {
+    setAccountOpen(false);
+    if (resumeCheckoutAfterAuth) {
+      setResumeCheckoutAfterAuth(false);
+      setCartInitialStep('checkout');
+      setCartOpen(true);
+    }
+  };
+
+  const handleAddToCart = (
+    product: Product,
+    quantity = 1,
+    unit: PurchaseUnit = 'piece'
+  ) => {
     if (isProductOutOfStock(product)) {
       showToast('عذراً، هذا المنتج نفدت كميته حالياً.');
       return;
     }
+    const maxQty =
+      unit === 'carton' ? 99 : Math.max(1, Math.min(99, product.stock));
     setCart((prev) => {
-      const existing = prev.find((item) => item.productId === product.id);
+      const existing = prev.find(
+        (item) => item.productId === product.id && item.unit === unit
+      );
       if (existing) {
-        const nextQty = Math.min(product.stock, existing.quantity + quantity);
+        const nextQty = Math.min(maxQty, existing.quantity + quantity);
         if (nextQty === existing.quantity) {
-          showToast('وصلت للحد الأقصى المتاح بالمخزون.');
+          showToast('وصلت للحد الأقصى المتاح.');
           return prev;
         }
-        showToast(`تمت إضافة "${product.name}" إلى السلة.`);
+        showToast(
+          `تمت إضافة "${product.name}" (${PURCHASE_UNIT_LABELS[unit]}) إلى السلة.`
+        );
         return prev.map((item) =>
-          item.productId === product.id ? { ...item, quantity: nextQty } : item
+          item.productId === product.id && item.unit === unit
+            ? { ...item, quantity: nextQty }
+            : item
         );
       }
-      showToast(`تمت إضافة "${product.name}" إلى السلة.`);
-      return [...prev, { productId: product.id, quantity: Math.min(product.stock, quantity) }];
+      showToast(
+        `تمت إضافة "${product.name}" (${PURCHASE_UNIT_LABELS[unit]}) إلى السلة.`
+      );
+      return [
+        ...prev,
+        {
+          productId: product.id,
+          unit,
+          quantity: Math.max(1, Math.min(maxQty, quantity)),
+        },
+      ];
     });
   };
 
-  const handleUpdateCartQty = (productId: string, nextQty: number) => {
+  const handleBuyNow = (
+    product: Product,
+    quantity = 1,
+    unit: PurchaseUnit = 'piece'
+  ) => {
+    if (isProductOutOfStock(product)) {
+      showToast('عذراً، هذا المنتج نفدت كميته حالياً.');
+      return;
+    }
+    handleAddToCart(product, quantity, unit);
+    if (isShopperSignedIn) {
+      setCartInitialStep('checkout');
+      setCartOpen(true);
+    } else {
+      setResumeCheckoutAfterAuth(true);
+      openAccountModal('checkout');
+    }
+  };
+
+  const handleUpdateCartQty = (
+    productId: string,
+    unit: PurchaseUnit,
+    nextQty: number
+  ) => {
     if (nextQty <= 0) {
-      setCart((prev) => prev.filter((item) => item.productId !== productId));
+      setCart((prev) =>
+        prev.filter((item) => !(item.productId === productId && item.unit === unit))
+      );
       return;
     }
     const product = products.find((p) => p.id === productId);
-    const maxStock = product ? product.stock : nextQty;
+    const maxStock =
+      unit === 'carton'
+        ? 99
+        : product
+        ? Math.max(1, Math.min(99, product.stock))
+        : Math.min(99, nextQty);
     setCart((prev) =>
       prev.map((item) =>
-        item.productId === productId
+        item.productId === productId && item.unit === unit
           ? { ...item, quantity: Math.min(maxStock, nextQty) }
           : item
       )
     );
   };
 
-  const handleRemoveCartItem = (productId: string) => {
-    setCart((prev) => prev.filter((item) => item.productId !== productId));
+  const handleChangeCartUnit = (
+    productId: string,
+    fromUnit: PurchaseUnit,
+    toUnit: PurchaseUnit
+  ) => {
+    if (fromUnit === toUnit) return;
+    const product = products.find((p) => p.id === productId);
+    const maxTarget =
+      toUnit === 'carton'
+        ? 99
+        : product
+        ? Math.max(1, Math.min(99, product.stock))
+        : 99;
+
+    setCart((prev) => {
+      const source = prev.find(
+        (item) => item.productId === productId && item.unit === fromUnit
+      );
+      if (!source) return prev;
+      const target = prev.find(
+        (item) => item.productId === productId && item.unit === toUnit
+      );
+      if (target) {
+        return prev
+          .filter((item) => !(item.productId === productId && item.unit === fromUnit))
+          .map((item) =>
+            item.productId === productId && item.unit === toUnit
+              ? { ...item, quantity: Math.min(maxTarget, item.quantity + source.quantity) }
+              : item
+          );
+      }
+      return prev.map((item) =>
+        item.productId === productId && item.unit === fromUnit
+          ? {
+              ...item,
+              unit: toUnit,
+              quantity: Math.min(maxTarget, item.quantity),
+            }
+          : item
+      );
+    });
+  };
+
+  const handleRemoveCartItem = (productId: string, unit: PurchaseUnit) => {
+    setCart((prev) =>
+      prev.filter((item) => !(item.productId === productId && item.unit === unit))
+    );
   };
 
   const cartCount = cart.reduce((sum, item) => sum + item.quantity, 0);
@@ -607,141 +735,184 @@ export default function App() {
   const primaryContact = getPrimarySalesContact(effectiveContacts);
 
   return (
-    <div className="min-h-screen bg-[#EEF4FC] dark:bg-[#081831] text-[#0F172A] dark:text-[#F8FAFC] flex flex-col transition-colors">
-      <Header
-        activeView={activeView}
-        activeCategory={activeCategory}
-        categories={categories}
-        cartCount={cartCount}
-        theme={theme}
-        isSignedIn={Boolean(currentUser && currentUser.email !== ADMIN_EMAIL)}
-        isApprovedMerchant={isApprovedMerchant}
-        accountName={userProfile?.displayName || currentUser?.displayName || null}
-        onToggleTheme={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
-        onSelectStore={(cat = 'all') => exitAdminToStore(cat)}
-        onOpenCart={() => setCartOpen(true)}
-        onOpenAccount={() => setAccountOpen(true)}
-      />
+    <MotionConfig reducedMotion="user">
+      <div className="min-h-screen bg-[#EEF4FC] dark:bg-[#081831] text-[#0F172A] dark:text-[#F8FAFC] flex flex-col transition-colors">
+        <Header
+          activeView={activeView}
+          activeCategory={activeCategory}
+          categories={categories}
+          cartCount={cartCount}
+          theme={theme}
+          isSignedIn={Boolean(currentUser && currentUser.email !== ADMIN_EMAIL)}
+          isApprovedMerchant={isApprovedMerchant}
+          accountName={userProfile?.displayName || currentUser?.displayName || null}
+          onToggleTheme={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+          onSelectStore={(cat = 'all') => exitAdminToStore(cat)}
+          onOpenCart={() => {
+            setCartInitialStep('cart');
+            setCartOpen(true);
+          }}
+          onOpenAccount={() => openAccountModal('account')}
+        />
 
-      <div className="flex-1">
-        {activeView === 'store' ? (
-          <StorefrontView
-            products={products}
-            categories={categories}
-            contacts={effectiveContacts}
-            loading={loading}
-            activeCategory={activeCategory}
-            searchQuery={searchQuery}
-            isApprovedMerchant={isApprovedMerchant}
-            userProfile={userProfile}
-            isSignedIn={Boolean(currentUser && currentUser.email !== ADMIN_EMAIL)}
-            onSearchChange={(q) => {
-              setSearchQuery(q);
-              syncUrlParams({ query: q }, false);
-            }}
-            onCategoryChange={(cat) => {
-              setActiveCategory(cat);
-              syncUrlParams({ category: cat, productId: null }, true);
-              const el = document.getElementById('catalog');
-              if (el && cat !== 'all') {
-                el.scrollIntoView({ behavior: 'smooth' });
-              }
-            }}
-            onSelectProduct={(p) => {
-              setSelectedProduct(p);
-              syncUrlParams({ productId: p.id }, true);
-            }}
-            onAddToCart={(p) => handleAddToCart(p, 1)}
-            onOpenAdmin={openAdminRequireLogin}
-            onOpenAccount={() => setAccountOpen(true)}
-          />
-        ) : (
-          <Suspense
-            fallback={
-              <div className="max-w-[1280px] mx-auto px-3 sm:px-8 py-16 text-center text-sm text-[#475569] dark:text-[#BFDBFE]">
-                جاري تحميل لوحة الإدارة...
+        <div className="flex-1">
+          {activeView === 'store' ? (
+            selectedProduct ? (
+              <Suspense
+                fallback={
+                  <div className="max-w-[1280px] mx-auto px-3 sm:px-8 py-16 text-center text-sm text-[#475569] dark:text-[#BFDBFE]">
+                    جاري تحميل صفحة المنتج...
+                  </div>
+                }
+              >
+                <ProductPage
+                  key={selectedProduct.id}
+                  product={selectedProduct}
+                  allProducts={products}
+                  categories={categories}
+                  primaryContact={primaryContact}
+                  inCartPieceQty={
+                    cart.find(
+                      (item) => item.productId === selectedProduct.id && item.unit === 'piece'
+                    )?.quantity ?? 0
+                  }
+                  inCartCartonQty={
+                    cart.find(
+                      (item) => item.productId === selectedProduct.id && item.unit === 'carton'
+                    )?.quantity ?? 0
+                  }
+                  isApprovedMerchant={isApprovedMerchant}
+                  onBackToStore={() => {
+                    setSelectedProduct(null);
+                    syncUrlParams({ productId: null }, true);
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                  }}
+                  onSelectCategory={(cat) => {
+                    setSelectedProduct(null);
+                    setActiveCategory(cat);
+                    syncUrlParams({ category: cat, productId: null }, true);
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                  }}
+                  onSelectProduct={(p) => {
+                    setSelectedProduct(p);
+                    syncUrlParams({ productId: p.id }, true);
+                  }}
+                  onAddToCart={handleAddToCart}
+                  onBuyNow={handleBuyNow}
+                />
+              </Suspense>
+            ) : pendingProductId && loading ? (
+              <div className="max-w-[1280px] mx-auto px-3 sm:px-8 py-20 text-center text-sm text-[#475569] dark:text-[#BFDBFE]">
+                جاري تحميل صفحة المنتج...
               </div>
-            }
-          >
-            <AdminDashboard
+            ) : (
+              <StorefrontView
+                products={products}
+                categories={categories}
+                contacts={effectiveContacts}
+                loading={loading}
+                activeCategory={activeCategory}
+                searchQuery={searchQuery}
+                isApprovedMerchant={isApprovedMerchant}
+                userProfile={userProfile}
+                isSignedIn={Boolean(currentUser && currentUser.email !== ADMIN_EMAIL)}
+                onSearchChange={(q) => {
+                  setSearchQuery(q);
+                  syncUrlParams({ query: q }, false);
+                }}
+                onCategoryChange={(cat) => {
+                  setActiveCategory(cat);
+                  syncUrlParams({ category: cat, productId: null }, true);
+                  const el = document.getElementById('catalog');
+                  if (el && cat !== 'all') {
+                    el.scrollIntoView({ behavior: 'smooth' });
+                  }
+                }}
+                onSelectProduct={(p) => {
+                  setSelectedProduct(p);
+                  syncUrlParams({ productId: p.id }, true);
+                }}
+                onAddToCart={(p, unit) => handleAddToCart(p, 1, unit)}
+                onOpenAdmin={openAdminRequireLogin}
+                onOpenAccount={() => openAccountModal('account')}
+              />
+            )
+          ) : (
+            <Suspense
+              fallback={
+                <div className="max-w-[1280px] mx-auto px-3 sm:px-8 py-16 text-center text-sm text-[#475569] dark:text-[#BFDBFE]">
+                  جاري تحميل لوحة الإدارة...
+                </div>
+              }
+            >
+              <AdminDashboard
+                products={products}
+                categories={categories}
+                contacts={effectiveContacts}
+                rawFirestoreContacts={firestoreContacts}
+                contactsInitialized={contactsInitialized}
+                authReady={authReady}
+                isAdminAuthenticated={isAdminAuthenticated}
+                adminEmail={currentUser?.email ?? null}
+                onBackToStore={() => exitAdminToStore('all')}
+              />
+            </Suspense>
+          )}
+        </div>
+
+        {/* Slide-over Cart & Checkout Drawer */}
+        {cartOpen && (
+          <Suspense fallback={null}>
+            <CartDrawer
+              open={cartOpen}
+              initialStep={cartInitialStep}
+              items={cart}
               products={products}
-              categories={categories}
-              contacts={effectiveContacts}
-              rawFirestoreContacts={firestoreContacts}
-              contactsInitialized={contactsInitialized}
-              authReady={authReady}
-              isAdminAuthenticated={isAdminAuthenticated}
-              adminEmail={currentUser?.email ?? null}
-              onBackToStore={() => exitAdminToStore('all')}
+              primaryContact={primaryContact}
+              isSignedIn={isShopperSignedIn}
+              isApprovedMerchant={isApprovedMerchant}
+              userProfile={userProfile}
+              onClose={() => setCartOpen(false)}
+              onRequestLoginForCheckout={handleRequestLoginForCheckout}
+              onUpdateQty={handleUpdateCartQty}
+              onChangeUnit={handleChangeCartUnit}
+              onRemoveItem={handleRemoveCartItem}
+              onClearCart={() => setCart([])}
             />
           </Suspense>
         )}
+
+        {/* Animated Customer & Merchant Account / Checkout Login Modal */}
+        {accountMounted && (
+          <Suspense fallback={null}>
+            <AccountModal
+              open={accountOpen}
+              reason={accountLoginReason}
+              authUser={currentUser}
+              userProfile={userProfile}
+              onClose={() => {
+                setAccountOpen(false);
+                setResumeCheckoutAfterAuth(false);
+              }}
+              onAuthSuccess={handleAuthSuccessForCheckout}
+              onProfileEnsured={(profile) => setUserProfile(profile)}
+            />
+          </Suspense>
+        )}
+
+        {/* Floating WhatsApp & Call quick buttons (visible across all views) */}
+        <FloatingContactButtons contacts={effectiveContacts} />
+
+        {/* Non-intrusive bottom feedback toast */}
+        {toastMessage && (
+          <div
+            role="status"
+            className="fixed bottom-5 left-5 z-50 px-4 py-3 rounded-lg bg-[#DC2626] text-white text-xs font-semibold shadow-lg border border-[#F87171]/40"
+          >
+            {toastMessage}
+          </div>
+        )}
       </div>
-
-      {/* Product Detail Modal */}
-      {selectedProduct && (
-        <Suspense fallback={null}>
-          <ProductDetailModal
-            key={selectedProduct.id}
-            product={selectedProduct}
-            categories={categories}
-            primaryContact={primaryContact}
-            inCartQty={
-              cart.find((item) => item.productId === selectedProduct.id)?.quantity ?? 0
-            }
-            isApprovedMerchant={isApprovedMerchant}
-            onClose={() => {
-              setSelectedProduct(null);
-              syncUrlParams({ productId: null }, true);
-            }}
-            onAddToCart={handleAddToCart}
-          />
-        </Suspense>
-      )}
-
-      {/* Slide-over Cart & Checkout Drawer */}
-      {cartOpen && (
-        <Suspense fallback={null}>
-          <CartDrawer
-            open={cartOpen}
-            items={cart}
-            products={products}
-            primaryContact={primaryContact}
-            isApprovedMerchant={isApprovedMerchant}
-            userProfile={userProfile}
-            onClose={() => setCartOpen(false)}
-            onUpdateQty={handleUpdateCartQty}
-            onRemoveItem={handleRemoveCartItem}
-            onClearCart={() => setCart([])}
-          />
-        </Suspense>
-      )}
-
-      {/* Customer & Merchant Account Modal */}
-      {accountOpen && (
-        <Suspense fallback={null}>
-          <AccountModal
-            open={accountOpen}
-            authUser={currentUser}
-            userProfile={userProfile}
-            onClose={() => setAccountOpen(false)}
-            onProfileEnsured={(profile) => setUserProfile(profile)}
-          />
-        </Suspense>
-      )}
-
-      {/* Floating WhatsApp & Call quick buttons (visible across all views) */}
-      <FloatingContactButtons contacts={effectiveContacts} />
-
-      {/* Non-intrusive bottom feedback toast */}
-      {toastMessage && (
-        <div
-          role="status"
-          className="fixed bottom-5 left-5 z-50 px-4 py-3 rounded-lg bg-[#DC2626] text-white text-xs font-semibold shadow-lg border border-[#F87171]/40"
-        >
-          {toastMessage}
-        </div>
-      )}
-    </div>
+    </MotionConfig>
   );
 }

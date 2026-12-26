@@ -19,15 +19,15 @@ import type {
   CategoryItem,
   Product,
   ProductCategory,
+  PurchaseUnit,
   StoreContact,
   UserProfile,
 } from '../types';
 import {
-  formatPrice,
   getCategoryName,
   getPrimarySalesContact,
+  getProductPagePath,
   isProductOutOfStock,
-  resolveProductPricing,
   toTelUrl,
   toWhatsappUrl,
 } from '../utils/format';
@@ -47,7 +47,7 @@ interface StorefrontViewProps {
   onSearchChange: (query: string) => void;
   onCategoryChange: (category: ProductCategory | 'all') => void;
   onSelectProduct: (product: Product) => void;
-  onAddToCart: (product: Product) => void;
+  onAddToCart: (product: Product, unit: PurchaseUnit) => void;
   onOpenAdmin: () => void;
   onOpenAccount: () => void;
 }
@@ -72,6 +72,14 @@ export function StorefrontView({
   onOpenAccount,
 }: StorefrontViewProps) {
   const [availability, setAvailability] = useState<AvailabilityFilter>('all');
+  const [unitSelections, setUnitSelections] = useState<Record<string, PurchaseUnit>>({});
+
+  const getProductUnit = (productId: string): PurchaseUnit =>
+    unitSelections[productId] ?? 'piece';
+
+  const setProductUnit = (productId: string, unit: PurchaseUnit) => {
+    setUnitSelections((prev) => ({ ...prev, [productId]: unit }));
+  };
 
   const filteredProducts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -267,7 +275,7 @@ export function StorefrontView({
                 className="inline-flex items-center gap-1.5 h-10 px-3.5 rounded-lg border border-[#86EFAC] dark:border-[#16A34A]/60 bg-[#F0FDF4] dark:bg-[#052E16]/70 text-xs font-bold text-[#15803D] dark:text-[#4ADE80] cursor-pointer"
               >
                 <BadgeCheck className="w-4 h-4 shrink-0" />
-                <span>أسعار وخصومات التجار مفعّلة لحسابك</span>
+                <span>حساب تاجر معتمد مفعّل</span>
               </button>
             ) : userProfile?.merchantStatus === 'pending' ? (
               <button
@@ -344,7 +352,7 @@ export function StorefrontView({
           <div className="grid grid-cols-2 lg:grid-cols-3 gap-2.5 sm:gap-5 lg:gap-6">
             {filteredProducts.map((product) => {
               const outOfStock = isProductOutOfStock(product);
-              const pricing = resolveProductPricing(product, isApprovedMerchant);
+              const selectedUnit = getProductUnit(product.id);
               return (
                 <article
                   key={product.id}
@@ -352,7 +360,7 @@ export function StorefrontView({
                 >
                   {/* 4:3 Image Backdrop — Crawlable product URL */}
                   <a
-                    href={`?product=${encodeURIComponent(product.id)}`}
+                    href={getProductPagePath(product.id)}
                     onClick={(e) => {
                       if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
                         e.preventDefault();
@@ -369,11 +377,6 @@ export function StorefrontView({
                       height={597}
                       className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.02]"
                     />
-                    {pricing.hasDiscount && !outOfStock && (
-                      <span className="absolute top-2 right-2 px-2 py-0.5 rounded-md bg-[#DC2626] text-white text-[10px] sm:text-xs font-bold shadow-sm">
-                        خصم {pricing.discountPercent}%
-                      </span>
-                    )}
                   </a>
 
                   {/* Clean Card Body */}
@@ -410,7 +413,7 @@ export function StorefrontView({
                       </div>
 
                       <a
-                        href={`?product=${encodeURIComponent(product.id)}`}
+                        href={getProductPagePath(product.id)}
                         onClick={(e) => {
                           if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
                             e.preventDefault();
@@ -429,37 +432,60 @@ export function StorefrontView({
                       </p>
                     </div>
 
-                    <div className="pt-2.5 sm:pt-3 border-t border-[#E2E8F0] dark:border-[#1E3A8A] flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-3">
-                      <div className="min-w-0">
-                        {pricing.isMerchantTier && (
-                          <span className="block text-[10px] font-bold text-[#15803D] dark:text-[#4ADE80]">
-                            سعر التاجر
-                          </span>
-                        )}
-                        <div className="flex flex-wrap items-baseline gap-1.5">
-                          <span className="text-sm sm:text-lg font-bold font-mono tabular-nums text-[#0F172A] dark:text-white">
-                            {formatPrice(pricing.finalPrice)}
-                          </span>
-                          {pricing.hasDiscount && (
-                            <span className="text-[11px] sm:text-xs font-mono tabular-nums text-[#94A3B8] line-through">
-                              {formatPrice(pricing.basePrice)}
-                            </span>
-                          )}
+                    <div className="pt-2.5 sm:pt-3 border-t border-[#E2E8F0] dark:border-[#1E3A8A] space-y-2.5">
+                      {!outOfStock && (
+                        <div
+                          className="grid grid-cols-2 gap-1 p-0.5 bg-[#F1F5F9] dark:bg-[#132B52] rounded-lg border border-[#CBD5E1] dark:border-[#2B4C8C]"
+                          role="group"
+                          aria-label={`اختر وحدة الطلب لـ ${product.name}`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => setProductUnit(product.id, 'piece')}
+                            className={`h-8 rounded-md text-[11px] sm:text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                              selectedUnit === 'piece'
+                                ? 'bg-[#1E3A8A] dark:bg-white text-white dark:text-[#0F2952] shadow-xs'
+                                : 'text-[#475569] dark:text-[#CBD5E1] hover:text-[#0F172A] dark:hover:text-white'
+                            }`}
+                          >
+                            قطعة
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setProductUnit(product.id, 'carton')}
+                            className={`h-8 rounded-md text-[11px] sm:text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                              selectedUnit === 'carton'
+                                ? 'bg-[#1E3A8A] dark:bg-white text-white dark:text-[#0F2952] shadow-xs'
+                                : 'text-[#475569] dark:text-[#CBD5E1] hover:text-[#0F172A] dark:hover:text-white'
+                            }`}
+                          >
+                            كرتونة
+                          </button>
                         </div>
-                      </div>
+                      )}
 
-                      <button
-                        type="button"
-                        disabled={outOfStock}
-                        onClick={() => onAddToCart(product)}
-                        className={`w-full sm:w-auto h-9 sm:h-10 px-2.5 sm:px-4 rounded-lg text-[11px] sm:text-xs font-semibold transition-colors duration-150 whitespace-nowrap shrink-0 ${
-                          outOfStock
-                            ? 'bg-[#E2E8F0] dark:bg-[#132B52] text-[#64748B] dark:text-[#94A3B8] cursor-not-allowed'
-                            : 'bg-[#DC2626] text-white hover:bg-[#B91C1C] cursor-pointer'
-                        }`}
-                      >
-                        {outOfStock ? 'الكمية منتهية' : 'أضف للسلة'}
-                      </button>
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <span className="text-[11px] sm:text-xs font-semibold text-[#475569] dark:text-[#93C5FD]">
+                          {outOfStock ? 'غير متاح حالياً' : 'السعر عند تأكيد الطلب'}
+                        </span>
+
+                        <button
+                          type="button"
+                          disabled={outOfStock}
+                          onClick={() => onAddToCart(product, selectedUnit)}
+                          className={`w-full sm:w-auto h-9 sm:h-10 px-2.5 sm:px-4 rounded-lg text-[11px] sm:text-xs font-semibold transition-colors duration-150 whitespace-nowrap shrink-0 ${
+                            outOfStock
+                              ? 'bg-[#E2E8F0] dark:bg-[#132B52] text-[#64748B] dark:text-[#94A3B8] cursor-not-allowed'
+                              : 'bg-[#DC2626] text-white hover:bg-[#B91C1C] cursor-pointer'
+                          }`}
+                        >
+                          {outOfStock
+                            ? 'الكمية منتهية'
+                            : selectedUnit === 'carton'
+                            ? 'أضف كرتونة'
+                            : 'أضف للسلة'}
+                        </button>
+                      </div>
                     </div>
                   </div>
                 </article>

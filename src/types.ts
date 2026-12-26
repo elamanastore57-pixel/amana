@@ -9,6 +9,7 @@ export interface CategoryItem {
 export type UserRole = 'customer' | 'merchant';
 export type MerchantStatus = 'none' | 'pending' | 'approved' | 'rejected';
 export type PriceTier = 'customer' | 'merchant';
+export type PurchaseUnit = 'piece' | 'carton';
 
 export interface Product {
   id: string;
@@ -65,6 +66,7 @@ export interface UserProfile {
 export interface CartItem {
   productId: string;
   quantity: number;
+  unit: PurchaseUnit;
 }
 
 export type OrderStatus = 'pending' | 'processing' | 'shipped' | 'cancelled';
@@ -75,6 +77,7 @@ export interface OrderItem {
   sku: string;
   price: number;
   quantity: number;
+  unit?: PurchaseUnit;
 }
 
 export interface Order {

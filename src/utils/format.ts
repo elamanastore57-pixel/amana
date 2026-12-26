@@ -1,4 +1,4 @@
-import type { CategoryItem, Product, StoreContact } from '../types';
+import type { CategoryItem, OrderItem, Product, PurchaseUnit, StoreContact } from '../types';
 
 export const STORE_CONTACTS = {
   sales: {
@@ -118,6 +118,112 @@ export function formatPrice(amount: number): string {
   return `${new Intl.NumberFormat('en-US', {
     maximumFractionDigits: 2,
   }).format(amount)} ج.م`;
+}
+
+export const DEFAULT_FACEBOOK_PAGE_URL =
+  'https://www.facebook.com/profile.php?id=61596847936262&locale=ar_AR';
+
+export const STORE_CANONICAL_ORIGIN = 'https://amana-wheat-phi.vercel.app';
+
+export function getProductPagePath(productId: string): string {
+  return `/product/${encodeURIComponent(productId)}`;
+}
+
+export function getProductAbsoluteUrl(productId: string): string {
+  if (typeof window !== 'undefined' && window.location?.origin) {
+    return `${window.location.origin}${getProductPagePath(productId)}`;
+  }
+  return `${STORE_CANONICAL_ORIGIN}${getProductPagePath(productId)}`;
+}
+
+export function getProductImageShareUrl(
+  product: Pick<Product, 'id' | 'imageUrl' | 'updatedAt'>,
+  originOverride?: string
+): string {
+  const origin =
+    originOverride ||
+    (typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin
+      : STORE_CANONICAL_ORIGIN);
+  const raw = (product.imageUrl || '').trim();
+  if (!raw || raw.startsWith('blob:')) {
+    return `${origin}/src/assets/images/hero_lighting_showroom_1796402374811.jpg`;
+  }
+  const dataMatch = raw.match(/^data:(image\/(?:jpeg|png|webp));base64,/i);
+  if (dataMatch) {
+    const mime = dataMatch[1].toLowerCase();
+    const ext = mime === 'image/png' ? 'png' : mime === 'image/webp' ? 'webp' : 'jpg';
+    const stamp = product.updatedAt ? Date.parse(product.updatedAt) : 0;
+    const version = Number.isFinite(stamp) && stamp > 0 ? `?v=${Math.floor(stamp / 1000)}` : '';
+    return `${origin}/product-image/${encodeURIComponent(product.id)}.${ext}${version}`;
+  }
+  if (raw.startsWith('http://') || raw.startsWith('https://')) {
+    return raw;
+  }
+  if (raw.startsWith('/')) {
+    return `${origin}${raw}`;
+  }
+  return `${origin}/src/assets/images/hero_lighting_showroom_1796402374811.jpg`;
+}
+
+export function buildFacebookSharerUrl(shareUrl: string, quote?: string): string {
+  const params = new URLSearchParams({ u: shareUrl });
+  if (quote && quote.trim()) {
+    params.set('quote', quote.trim());
+  }
+  return `https://www.facebook.com/sharer/sharer.php?${params.toString()}`;
+}
+
+export function buildProductFacebookCaption(
+  product: Product,
+  categoryName: string,
+  shareUrl: string,
+  primaryPhone?: string
+): string {
+  const outOfStock = isProductOutOfStock(product);
+  const lines = [
+    `${product.name}`,
+    '',
+    `القسم: ${categoryName}`,
+    `كود الصنف: ${product.sku}`,
+    ...(product.specs ? [`المواصفات: ${product.specs}`] : []),
+    `التوفر: ${outOfStock ? 'الكمية منتهية حالياً' : 'متوفر للشحن الفوري'}`,
+    `وحدات الطلب: متاح بالقطعة أو الكرتونة`,
+    ...(product.warranty ? [`الضمان: ${product.warranty}`] : []),
+    '',
+    ...(product.description ? [product.description, ''] : []),
+    'السعر يُحدّد عند تأكيد الطلب — شحن لجميع محافظات مصر مع الدفع عند الاستلام.',
+    ...(primaryPhone ? [`للطلب والاستفسار واتساب/هاتف: ${primaryPhone}`] : []),
+    '',
+    `تصفح صفحة المنتج الكاملة واطلب الآن:`,
+    shareUrl,
+    '',
+    '#الأمانة_للأدوات_الكهربائية #إضاءة_حديثة #أدوات_كهربائية #مصر',
+  ];
+  return lines.join('\n');
+}
+
+export const PURCHASE_UNIT_LABELS: Record<PurchaseUnit, string> = {
+  piece: 'قطعة',
+  carton: 'كرتونة',
+};
+
+export function resolveOrderItemUnit(item: Pick<OrderItem, 'name' | 'unit'>): PurchaseUnit {
+  if (item.unit === 'carton' || item.unit === 'piece') return item.unit;
+  if (/\(كرتونة\)\s*$/.test(item.name)) return 'carton';
+  return 'piece';
+}
+
+export function stripOrderItemUnitSuffix(name: string): string {
+  return name.replace(/\s*\((قطعة|كرتونة)\)\s*$/, '').trim();
+}
+
+export function formatOrderItemLabel(
+  item: Pick<OrderItem, 'name' | 'quantity' | 'unit'>
+): string {
+  const unit = resolveOrderItemUnit(item);
+  const cleanName = stripOrderItemUnitSuffix(item.name);
+  return `${cleanName} (${item.quantity} ${PURCHASE_UNIT_LABELS[unit]})`;
 }
 
 export function clampDiscountPercent(value: unknown): number {

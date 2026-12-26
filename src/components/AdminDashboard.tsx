@@ -15,6 +15,7 @@ import {
   Plus,
   RotateCcw,
   Search,
+  Share2,
   Sparkles,
   Star,
   Trash2,
@@ -56,11 +57,13 @@ import {
 } from '../types';
 import {
   clampDiscountPercent,
+  formatOrderItemLabel,
   formatPrice,
   getCategoryName,
   isProductOutOfStock,
   resolveProductPricing,
 } from '../utils/format';
+import { FacebookSharePanel } from './FacebookSharePanel';
 import { ProductFormModal } from './ProductFormModal';
 import { ProductImage } from './ProductImage';
 
@@ -135,8 +138,9 @@ export function AdminDashboard({
   const [authBusy, setAuthBusy] = useState(false);
 
   const [activeTab, setActiveTab] = useState<
-    'inventory' | 'categories' | 'contacts' | 'orders' | 'users'
+    'inventory' | 'categories' | 'contacts' | 'orders' | 'users' | 'facebook'
   >('inventory');
+  const [facebookProductId, setFacebookProductId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [stockFilter, setStockFilter] = useState<'all' | 'in-stock' | 'out-of-stock'>('all');
 
@@ -886,6 +890,18 @@ export function AdminDashboard({
               </span>
             )}
           </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('facebook')}
+            className={`h-10 px-3 sm:px-4 text-xs sm:text-sm font-semibold rounded-lg transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer ${
+              activeTab === 'facebook'
+                ? 'bg-[#1877F2] text-white'
+                : 'bg-white dark:bg-[#0F2444] text-[#1877F2] dark:text-[#60A5FA] border border-[#1877F2]/40 hover:bg-[#EFF6FF] dark:hover:bg-[#132B52]'
+            }`}
+          >
+            <Share2 className="w-4 h-4 shrink-0" />
+            <span>مشاركة فيسبوك</span>
+          </button>
         </div>
 
         {actionMessage && (
@@ -1167,14 +1183,25 @@ export function AdminDashboard({
                           </button>
                         </div>
                       ) : (
-                        <div className="grid grid-cols-2 gap-2">
+                        <div className="grid grid-cols-3 gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setFacebookProductId(product.id);
+                              setActiveTab('facebook');
+                            }}
+                            className="h-10 inline-flex items-center justify-center gap-1 text-xs font-semibold border border-[#1877F2]/40 bg-[#EFF6FF] dark:bg-[#132B52] text-[#1877F2] dark:text-[#60A5FA] rounded-lg"
+                          >
+                            <Share2 className="w-3.5 h-3.5" />
+                            <span>فيسبوك</span>
+                          </button>
                           <button
                             type="button"
                             onClick={() => {
                               setEditingProduct(product);
                               setFormModalOpen(true);
                             }}
-                            className="h-10 inline-flex items-center justify-center gap-1.5 text-xs font-semibold border border-[#CBD5E1] dark:border-[#2B4C8C] bg-[#F8FAFC] dark:bg-[#132B52] text-[#1E3A8A] dark:text-[#93C5FD] rounded-lg"
+                            className="h-10 inline-flex items-center justify-center gap-1 text-xs font-semibold border border-[#CBD5E1] dark:border-[#2B4C8C] bg-[#F8FAFC] dark:bg-[#132B52] text-[#1E3A8A] dark:text-[#93C5FD] rounded-lg"
                           >
                             <Edit3 className="w-3.5 h-3.5" />
                             <span>تعديل</span>
@@ -1182,7 +1209,7 @@ export function AdminDashboard({
                           <button
                             type="button"
                             onClick={() => setConfirmDeleteId(product.id)}
-                            className="h-10 inline-flex items-center justify-center gap-1.5 text-xs font-semibold border border-[#FECACA] dark:border-[#DC2626]/40 bg-[#FEF2F2] dark:bg-[#450A0A]/50 text-[#DC2626] dark:text-[#FCA5A5] rounded-lg"
+                            className="h-10 inline-flex items-center justify-center gap-1 text-xs font-semibold border border-[#FECACA] dark:border-[#DC2626]/40 bg-[#FEF2F2] dark:bg-[#450A0A]/50 text-[#DC2626] dark:text-[#FCA5A5] rounded-lg"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                             <span>حذف</span>
@@ -1351,6 +1378,18 @@ export function AdminDashboard({
                                     }`}
                                   >
                                     {outOfStock ? 'إعادة التوفر' : 'تحديد منتهي الكمية'}
+                                  </button>
+
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setFacebookProductId(product.id);
+                                      setActiveTab('facebook');
+                                    }}
+                                    className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold border border-[#1877F2]/40 bg-[#EFF6FF] dark:bg-[#132B52] text-[#1877F2] dark:text-[#60A5FA] rounded-md hover:bg-[#1877F2] hover:text-white transition-colors cursor-pointer"
+                                  >
+                                    <Share2 className="w-3.5 h-3.5" />
+                                    <span>فيسبوك</span>
                                   </button>
 
                                   <button
@@ -1879,7 +1918,7 @@ export function AdminDashboard({
                       {order.city} — {order.address}
                     </p>
                     <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
-                      {order.items.map((i) => `${i.name} (×${i.quantity})`).join(' · ')}
+                      {order.items.map((i) => formatOrderItemLabel(i)).join(' · ')}
                     </p>
                   </div>
 
@@ -1906,7 +1945,7 @@ export function AdminDashboard({
             </div>
           )}
         </div>
-      ) : (
+      ) : activeTab === 'users' ? (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
@@ -2076,6 +2115,13 @@ export function AdminDashboard({
             </div>
           )}
         </div>
+      ) : (
+        <FacebookSharePanel
+          products={products}
+          categories={categories}
+          contacts={contacts}
+          initialProductId={facebookProductId}
+        />
       )}
 
       {formModalOpen && (

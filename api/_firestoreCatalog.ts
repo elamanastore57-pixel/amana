@@ -87,8 +87,8 @@ export interface HttpReqLike {
 
 export interface HttpResLike {
   statusCode: number;
-  setHeader: (name: string, value: string) => void;
-  end: (body?: string) => void;
+  setHeader: (name: string, value: string | number) => void;
+  end: (body?: string | Buffer | Uint8Array) => void;
 }
 
 interface FirestoreValue {
@@ -288,3 +288,79 @@ export async function fetchLiveCatalog(): Promise<{
 
   return { categories, products, contacts };
 }
+
+const VALID_DOC_ID_RE = /^[a-zA-Z0-9_-]{2,64}$/;
+
+export async function fetchLiveProductById(productId: string): Promise<{
+  product: CatalogProduct | null;
+  categoryName: string;
+}> {
+  if (!VALID_DOC_ID_RE.test(productId)) {
+    return { product: null, categoryName: 'أدوات كهربائية وإضاءة' };
+  }
+
+  const base = `https://firestore.googleapis.com/v1/projects/${PROJECT_ID}/databases/${DATABASE_ID}/documents`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+
+  try {
+    const res = await fetch(
+      `${base}/products/${encodeURIComponent(productId)}?key=${FIREBASE_WEB_API_KEY}`,
+      { method: 'GET', signal: controller.signal }
+    );
+    if (!res.ok) {
+      return { product: null, categoryName: 'أدوات كهربائية وإضاءة' };
+    }
+    const doc = (await res.json()) as FirestoreDocEntry;
+    if (!doc?.fields) {
+      return { product: null, categoryName: 'أدوات كهربائية وإضاءة' };
+    }
+    const name = readString(doc.fields, 'name');
+    if (!name) {
+      return { product: null, categoryName: 'أدوات كهربائية وإضاءة' };
+    }
+    const stock = Math.max(0, Math.floor(readNumber(doc.fields, 'stock', 0)));
+    const markedOut = readBoolean(doc.fields, 'markedOutOfStock', false);
+    const categoryId = readString(doc.fields, 'category') || 'general';
+    const product: CatalogProduct = {
+      id: productId,
+      name,
+      sku: readString(doc.fields, 'sku') || productId,
+      category: categoryId,
+      price: readNumber(doc.fields, 'price', 0),
+      stock,
+      markedOutOfStock: markedOut || stock <= 0,
+      specs: readString(doc.fields, 'specs'),
+      warranty: readString(doc.fields, 'warranty') || 'ضمان معتمد',
+      description: readString(doc.fields, 'description'),
+      imageUrl: readString(doc.fields, 'imageUrl'),
+      featured: readBoolean(doc.fields, 'featured', false),
+      createdAt: readString(doc.fields, 'createdAt') || doc.createTime || new Date().toISOString(),
+      updatedAt: readString(doc.fields, 'updatedAt') || doc.updateTime || new Date().toISOString(),
+    };
+
+    let categoryName = 'أدوات كهربائية وإضاءة';
+    if (VALID_DOC_ID_RE.test(categoryId)) {
+      try {
+        const catRes = await fetch(
+          `${base}/categories/${encodeURIComponent(categoryId)}?key=${FIREBASE_WEB_API_KEY}`,
+          { method: 'GET', signal: controller.signal }
+        );
+        if (catRes.ok) {
+          const catDoc = (await catRes.json()) as FirestoreDocEntry;
+          const resolvedName = readString(catDoc.fields ?? {}, 'name');
+          if (resolvedName) categoryName = resolvedName;
+        }
+      } catch {
+        // fallback category name
+      }
+    }
+
+    return { product, categoryName };
+  } catch {
+    return { product: null, categoryName: 'أدوات كهربائية وإضاءة' };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+

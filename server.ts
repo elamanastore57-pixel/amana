@@ -776,10 +776,39 @@ async function startServer(): Promise<void> {
         '## المنتجات المتاحة حالياً',
         ...products.map((p) => {
           const status = p.markedOutOfStock || p.stock <= 0 ? 'الكمية منتهية' : `متوفر (${p.stock})`;
-          return `- ${p.name} (${p.sku}) — ${p.price} ج.م — ${status}${p.specs ? ` — ${p.specs}` : ''}`;
+          return `- ${p.name} (${p.sku}) — السعر عند الطلب (قطعة / كرتونة) — ${status}${p.specs ? ` — ${p.specs}` : ''} — ${baseUrl}/product/${encodeURIComponent(p.id)}`;
         }),
       ];
       res.type('text/plain; charset=utf-8').send(lines.join('\n'));
+    }
+  });
+
+  // Social/SEO crawlers on dedicated product pages receive dynamic Open Graph HTML (without prices)
+  app.get('/product/:id', async (req: Request, res: Response, next: NextFunction) => {
+    const ua = String(req.headers['user-agent'] || '');
+    const isCrawler =
+      /(facebookexternalhit|Facebot|Twitterbot|WhatsApp|TelegramBot|LinkedInBot|Slackbot|Discordbot|Pinterest|Googlebot|bingbot|Applebot)/i.test(
+        ua
+      );
+    if (!isCrawler) {
+      next();
+      return;
+    }
+    try {
+      const { default: productHandler } = await import('./api/product.ts');
+      await productHandler(req, res);
+    } catch {
+      next();
+    }
+  });
+
+  // Real HTTPS image endpoint for base64 Firestore product photos (Facebook/WhatsApp og:image)
+  app.get('/product-image/:file', async (req: Request, res: Response) => {
+    try {
+      const { default: productImageHandler } = await import('./api/product-image.ts');
+      await productImageHandler(req, res);
+    } catch {
+      res.redirect(302, '/src/assets/images/hero_lighting_showroom_1796402374811.jpg');
     }
   });
 

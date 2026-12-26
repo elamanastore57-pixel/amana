@@ -3,6 +3,7 @@ import {
   AlertCircle,
   CheckCircle2,
   Copy,
+  Lock,
   MessageCircle,
   Minus,
   Plus,
@@ -11,25 +12,36 @@ import {
   X,
 } from 'lucide-react';
 import { createOrderDoc } from '../services/firestoreStore';
-import type { CartItem, Order, Product, StoreContact, UserProfile } from '../types';
+import type {
+  CartItem,
+  Order,
+  Product,
+  PurchaseUnit,
+  StoreContact,
+  UserProfile,
+} from '../types';
 import {
-  formatPrice,
+  PURCHASE_UNIT_LABELS,
+  formatOrderItemLabel,
   isProductOutOfStock,
-  resolveProductPricing,
   toWhatsappUrl,
 } from '../utils/format';
 import { ProductImage } from './ProductImage';
 
 interface CartDrawerProps {
   open: boolean;
+  initialStep?: 'cart' | 'checkout';
   items: CartItem[];
   products: Product[];
   primaryContact: StoreContact | null;
+  isSignedIn: boolean;
   isApprovedMerchant: boolean;
   userProfile: UserProfile | null;
   onClose: () => void;
-  onUpdateQty: (productId: string, nextQty: number) => void;
-  onRemoveItem: (productId: string) => void;
+  onRequestLoginForCheckout: () => void;
+  onUpdateQty: (productId: string, unit: PurchaseUnit, nextQty: number) => void;
+  onChangeUnit: (productId: string, fromUnit: PurchaseUnit, toUnit: PurchaseUnit) => void;
+  onRemoveItem: (productId: string, unit: PurchaseUnit) => void;
   onClearCart: () => void;
 }
 
@@ -117,25 +129,18 @@ function CartQuantityInput({
 }
 
 function buildCartWhatsappMessage(
-  resolvedItems: { product: Product; quantity: number; unitPrice: number }[],
-  subtotal: number,
-  shippingFee: number,
-  total: number,
+  resolvedItems: { product: Product; quantity: number; unit: PurchaseUnit }[],
   isApprovedMerchant: boolean
 ): string {
   const lines = [
-    `السلام عليكم — طلب جديد${isApprovedMerchant ? ' (تاجر)' : ''} من متجر الأمانة للأدوات الكهربائية والإضاءة الحديثة:`,
+    `السلام عليكم — طلب تسعير وشراء${isApprovedMerchant ? ' (تاجر)' : ''} من متجر الأمانة للأدوات الكهربائية والإضاءة الحديثة:`,
     '',
     ...resolvedItems.map(
-      ({ product, quantity, unitPrice }, i) =>
-        `${i + 1}. ${product.name} (${product.sku}) — الكمية: ${quantity} × ${unitPrice} ج.م = ${
-          Math.round(unitPrice * quantity * 100) / 100
-        } ج.م`
+      ({ product, quantity, unit }, i) =>
+        `${i + 1}. ${product.name} (${product.sku}) — ${quantity} ${PURCHASE_UNIT_LABELS[unit]}`
     ),
     '',
-    `المجموع الفرعي: ${subtotal} ج.م`,
-    `مصاريف الشحن: ${shippingFee} ج.م`,
-    `الإجمالي: ${total} ج.م`,
+    'برجاء تأكيد الأسعار والتوافر وموعد التوصيل.',
   ];
   return lines.join('\n');
 }
@@ -149,17 +154,12 @@ function buildConfirmedOrderWhatsappMessage(order: Order): string {
     `العنوان: ${order.city} — ${order.address}`,
     ...(order.notes ? [`ملاحظات: ${order.notes}`] : []),
     '',
-    'المنتجات:',
+    'المنتجات المطلوبة:',
     ...order.items.map(
-      (item, i) =>
-        `${i + 1}. ${item.name} (${item.sku}) — الكمية: ${item.quantity} × ${item.price} ج.م = ${
-          Math.round(item.price * item.quantity * 100) / 100
-        } ج.م`
+      (item, i) => `${i + 1}. ${formatOrderItemLabel(item)} (${item.sku})`
     ),
     '',
-    `المجموع الفرعي: ${order.subtotal} ج.م`,
-    `مصاريف الشحن: ${order.shippingFee} ج.م`,
-    `الإجمالي المستحق عند الاستلام: ${order.total} ج.م`,
+    'برجاء تأكيد الأسعار النهائية وموعد الشحن.',
   ];
   return lines.join('\n');
 }
@@ -184,17 +184,21 @@ function openExternalLink(url: string): void {
 
 export function CartDrawer({
   open,
+  initialStep = 'cart',
   items,
   products,
   primaryContact,
+  isSignedIn,
   isApprovedMerchant,
   userProfile,
   onClose,
+  onRequestLoginForCheckout,
   onUpdateQty,
+  onChangeUnit,
   onRemoveItem,
   onClearCart,
 }: CartDrawerProps) {
-  const [step, setStep] = useState<'cart' | 'checkout' | 'confirmed'>('cart');
+  const [step, setStep] = useState<'cart' | 'checkout' | 'confirmed'>(initialStep);
   const [customerName, setCustomerName] = useState('');
   const [phone, setPhone] = useState('');
   const [city, setCity] = useState('');
@@ -205,13 +209,12 @@ export function CartDrawer({
   const [confirmedOrder, setConfirmedOrder] = useState<Order | null>(null);
   const [copied, setCopied] = useState(false);
 
-  // Reset to cart view cleanly whenever drawer reopens & prefill saved profile delivery fields
   useEffect(() => {
     if (open) {
       setErrorMsg('');
       setCopied(false);
       if (step !== 'confirmed') {
-        setStep('cart');
+        setStep(initialStep === 'checkout' && isSignedIn ? 'checkout' : 'cart');
       }
       if (userProfile) {
         setCustomerName((prev) => prev || userProfile.displayName || '');
@@ -220,7 +223,7 @@ export function CartDrawer({
         setAddress((prev) => prev || userProfile.address || '');
       }
     }
-  }, [open, userProfile]);
+  }, [open, initialStep, isSignedIn, userProfile]);
 
   if (!open) return null;
 
@@ -231,8 +234,7 @@ export function CartDrawer({
     .map((item) => {
       const product = products.find((p) => p.id === item.productId);
       if (!product) return null;
-      const pricing = resolveProductPricing(product, isApprovedMerchant);
-      return { ...item, product, pricing, unitPrice: pricing.finalPrice };
+      return { ...item, product };
     })
     .filter(
       (
@@ -240,31 +242,18 @@ export function CartDrawer({
       ): x is {
         productId: string;
         quantity: number;
+        unit: PurchaseUnit;
         product: Product;
-        pricing: ReturnType<typeof resolveProductPricing>;
-        unitPrice: number;
       } => x !== null
     );
 
-  const subtotal =
-    Math.round(
-      resolvedItems.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0) *
-        100
-    ) / 100;
-  const shippingFee = resolvedItems.length > 0 ? 60 : 0;
-  const total = subtotal + shippingFee;
+  const totalUnitsCount = resolvedItems.reduce((sum, item) => sum + item.quantity, 0);
 
   const instantWhatsappUrl = activeWhatsappPhone
     ? resolvedItems.length > 0
       ? toWhatsappUrl(
           activeWhatsappPhone,
-          buildCartWhatsappMessage(
-            resolvedItems,
-            subtotal,
-            shippingFee,
-            total,
-            isApprovedMerchant
-          )
+          buildCartWhatsappMessage(resolvedItems, isApprovedMerchant)
         )
       : toWhatsappUrl(activeWhatsappPhone)
     : '';
@@ -296,9 +285,23 @@ export function CartDrawer({
     }
   };
 
+  const handleProceedToCheckout = () => {
+    setErrorMsg('');
+    if (!isSignedIn) {
+      onRequestLoginForCheckout();
+      return;
+    }
+    setStep('checkout');
+  };
+
   const handleCheckoutSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setErrorMsg('');
+
+    if (!isSignedIn) {
+      onRequestLoginForCheckout();
+      return;
+    }
 
     const cleanName = customerName.trim();
     const cleanPhone = normalizeArabicDigits(phone.trim());
@@ -341,6 +344,7 @@ export function CartDrawer({
         items: resolvedItems.map((item) => ({
           product: item.product,
           quantity: item.quantity,
+          unit: item.unit,
         })),
       });
 
@@ -357,7 +361,6 @@ export function CartDrawer({
       setNotes('');
       setStep('confirmed');
 
-      // Launch WhatsApp directly with the full order details if active
       if (waUrl) {
         setTimeout(() => {
           openExternalLink(waUrl);
@@ -372,7 +375,7 @@ export function CartDrawer({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex justify-end bg-[#0F172A]/60"
+      className="fixed inset-0 z-50 flex justify-end bg-[#0F172A]/60 backdrop-blur-[2px]"
       role="dialog"
       aria-modal="true"
       aria-label="سلة التسوق"
@@ -421,7 +424,7 @@ export function CartDrawer({
               </p>
               {confirmedWhatsappUrl && (
                 <p className="text-xs text-[#475569] dark:text-[#94A3B8] mt-1">
-                  إذا لم ينتقل المتصفح إلى واتساب تلقائياً، اضغط الزر الأخضر بالأسفل لإرسال الفاتورة للمبيعات فوراً.
+                  سيقوم فريق المبيعات بتأكيد الأسعار النهائية وموعد الشحن معك فوراً.
                 </p>
               )}
             </div>
@@ -448,30 +451,24 @@ export function CartDrawer({
             </button>
 
             <div className="border border-[#CBD5E1] dark:border-[#1E3A8A] rounded-xl p-4 space-y-3 bg-white dark:bg-[#132B52]/60">
-              <h3 className="text-sm font-bold text-[#0F172A] dark:text-white">ملخص الفاتورة</h3>
+              <h3 className="text-sm font-bold text-[#0F172A] dark:text-white">ملخص الطلب</h3>
               <div className="divide-y divide-[#E2E8F0] dark:divide-[#1E3A8A]">
-                {confirmedOrder.items.map((item) => (
+                {confirmedOrder.items.map((item, idx) => (
                   <div
-                    key={item.productId}
+                    key={`${item.productId}-${item.unit || idx}`}
                     className="py-2.5 flex items-center justify-between text-sm gap-3"
                   >
-                    <div>
-                      <p className="font-medium text-[#0F172A] dark:text-white">{item.name}</p>
-                      <p className="text-xs text-[#64748B] dark:text-[#94A3B8] tabular-nums">
-                        الكمية: {item.quantity} × {formatPrice(item.price)}
-                      </p>
-                    </div>
-                    <span className="font-mono tabular-nums font-semibold text-[#1E3A8A] dark:text-[#93C5FD]">
-                      {formatPrice(item.price * item.quantity)}
+                    <p className="font-medium text-[#0F172A] dark:text-white">
+                      {formatOrderItemLabel(item)}
+                    </p>
+                    <span className="font-mono text-xs text-[#64748B] dark:text-[#94A3B8] shrink-0">
+                      {item.sku}
                     </span>
                   </div>
                 ))}
               </div>
-              <div className="pt-3 border-t border-[#E2E8F0] dark:border-[#1E3A8A] flex items-center justify-between text-base font-bold text-[#0F172A] dark:text-white">
-                <span>الإجمالي</span>
-                <span className="font-mono tabular-nums text-[#DC2626] dark:text-[#FCA5A5]">
-                  {formatPrice(confirmedOrder.total)}
-                </span>
+              <div className="pt-3 border-t border-[#E2E8F0] dark:border-[#1E3A8A] text-xs font-semibold text-[#1E3A8A] dark:text-[#93C5FD]">
+                سيتم إبلاغك بالأسعار والإجمالي النهائي فور مراجعة الطلب مع فريق المبيعات.
               </div>
             </div>
 
@@ -490,17 +487,21 @@ export function CartDrawer({
               سلة المشتريات فارغة
             </p>
             <p className="text-sm text-[#64748B] dark:text-[#94A3B8]">
-              تصفح وحدات الإضاءة والأدوات الكهربائية وأضف ما يناسب مشروعك.
+              تصفح وحدات الإضاءة والأدوات الكهربائية واختر بالقطعة أو الكرتونة.
             </p>
           </div>
         ) : step === 'cart' ? (
           <>
             <div className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-4">
               <div className="divide-y divide-[#E2E8F0] dark:divide-[#1E3A8A]">
-                {resolvedItems.map(({ product, quantity, pricing, unitPrice }) => {
+                {resolvedItems.map(({ product, quantity, unit }) => {
                   const out = isProductOutOfStock(product);
+                  const maxQty =
+                    unit === 'carton'
+                      ? 99
+                      : Math.max(1, Math.min(99, product.stock));
                   return (
-                    <div key={product.id} className="py-4 flex gap-4">
+                    <div key={`${product.id}-${unit}`} className="py-4 flex gap-4">
                       <div className="w-20 h-20 rounded-lg overflow-hidden bg-[#E2E8F0] dark:bg-[#132B52] shrink-0 border border-[#CBD5E1] dark:border-[#1E3A8A]">
                         <ProductImage
                           src={product.imageUrl}
@@ -516,34 +517,49 @@ export function CartDrawer({
                           </h3>
                           <button
                             type="button"
-                            onClick={() => onRemoveItem(product.id)}
+                            onClick={() => onRemoveItem(product.id, unit)}
                             className="text-[#64748B] dark:text-[#94A3B8] hover:text-[#DC2626] dark:hover:text-[#FCA5A5] p-1 cursor-pointer"
                             aria-label={`حذف ${product.name}`}
                           >
                             <Trash2 className="w-4 h-4" />
                           </button>
                         </div>
-                        <div className="flex flex-wrap items-baseline gap-2 mt-1">
-                          <p className="text-sm font-mono tabular-nums font-bold text-[#1E3A8A] dark:text-[#93C5FD]">
-                            {formatPrice(unitPrice)}
-                          </p>
-                          {pricing.hasDiscount && (
-                            <span className="text-xs font-mono tabular-nums text-[#94A3B8] line-through">
-                              {formatPrice(pricing.basePrice)}
-                            </span>
-                          )}
-                          {pricing.isMerchantTier && (
-                            <span className="text-[10px] font-bold text-[#15803D] dark:text-[#4ADE80]">
-                              سعر التاجر
-                            </span>
-                          )}
+
+                        <div className="mt-2 flex items-center gap-2">
+                          <div className="inline-grid grid-cols-2 gap-0.5 p-0.5 bg-[#F1F5F9] dark:bg-[#132B52] rounded-lg border border-[#CBD5E1] dark:border-[#2B4C8C]">
+                            <button
+                              type="button"
+                              onClick={() => onChangeUnit(product.id, unit, 'piece')}
+                              className={`h-7 px-2.5 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
+                                unit === 'piece'
+                                  ? 'bg-[#1E3A8A] dark:bg-white text-white dark:text-[#0F2952]'
+                                  : 'text-[#475569] dark:text-[#CBD5E1]'
+                              }`}
+                            >
+                              قطعة
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onChangeUnit(product.id, unit, 'carton')}
+                              className={`h-7 px-2.5 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
+                                unit === 'carton'
+                                  ? 'bg-[#1E3A8A] dark:bg-white text-white dark:text-[#0F2952]'
+                                  : 'text-[#475569] dark:text-[#CBD5E1]'
+                              }`}
+                            >
+                              كرتونة
+                            </button>
+                          </div>
+                          <span className="text-[11px] text-[#64748B] dark:text-[#94A3B8] font-mono">
+                            {product.sku}
+                          </span>
                         </div>
 
                         <div className="flex items-center justify-between mt-3">
                           <div className="inline-flex items-center border border-[#CBD5E1] dark:border-[#2B4C8C] rounded-lg bg-[#F8FAFC] dark:bg-[#132B52] overflow-hidden">
                             <button
                               type="button"
-                              onClick={() => onUpdateQty(product.id, quantity - 1)}
+                              onClick={() => onUpdateQty(product.id, unit, quantity - 1)}
                               className="w-9 h-9 flex items-center justify-center text-[#0F172A] dark:text-white hover:bg-[#E2E8F0] dark:hover:bg-[#1E3A8A] cursor-pointer"
                               aria-label="إنقاص الكمية"
                             >
@@ -551,23 +567,23 @@ export function CartDrawer({
                             </button>
                             <CartQuantityInput
                               value={quantity}
-                              max={product.stock}
+                              max={maxQty}
                               disabled={out}
                               productName={product.name}
-                              onCommit={(nextQty) => onUpdateQty(product.id, nextQty)}
+                              onCommit={(nextQty) => onUpdateQty(product.id, unit, nextQty)}
                             />
                             <button
                               type="button"
-                              disabled={out || quantity >= product.stock}
-                              onClick={() => onUpdateQty(product.id, quantity + 1)}
+                              disabled={out || quantity >= maxQty}
+                              onClick={() => onUpdateQty(product.id, unit, quantity + 1)}
                               className="w-9 h-9 flex items-center justify-center text-[#0F172A] dark:text-white hover:bg-[#E2E8F0] dark:hover:bg-[#1E3A8A] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
                               aria-label="زيادة الكمية"
                             >
                               <Plus className="w-3.5 h-3.5" />
                             </button>
                           </div>
-                          <span className="text-xs text-[#64748B] dark:text-[#94A3B8] tabular-nums">
-                            المتاح: {product.stock}
+                          <span className="text-xs font-semibold text-[#1E3A8A] dark:text-[#93C5FD] tabular-nums">
+                            {quantity} {PURCHASE_UNIT_LABELS[unit]}
                           </span>
                         </div>
                       </div>
@@ -580,33 +596,31 @@ export function CartDrawer({
             <div className="p-5 sm:p-6 border-t border-[#CBD5E1] dark:border-[#1E3A8A] bg-[#F8FAFC] dark:bg-[#0B1E3D] space-y-3 shrink-0">
               <div className="space-y-1.5 text-sm">
                 <div className="flex justify-between text-[#475569] dark:text-[#CBD5E1]">
-                  <span>المجموع الفرعي</span>
-                  <span className="font-mono tabular-nums">{formatPrice(subtotal)}</span>
-                </div>
-                <div className="flex justify-between text-[#475569] dark:text-[#CBD5E1]">
-                  <span>مصاريف الشحن</span>
-                  <span className="font-mono tabular-nums">
-                    {formatPrice(shippingFee)}
+                  <span>عدد الأصناف</span>
+                  <span className="font-mono tabular-nums font-bold">
+                    {resolvedItems.length} ({totalUnitsCount} وحدة)
                   </span>
                 </div>
-                <div className="pt-2 border-t border-[#CBD5E1] dark:border-[#1E3A8A] flex justify-between text-base font-bold text-[#0F172A] dark:text-white">
-                  <span>الإجمالي</span>
-                  <span className="font-mono tabular-nums text-[#1E3A8A] dark:text-[#93C5FD]">
-                    {formatPrice(total)}
-                  </span>
+                <div className="flex justify-between text-[#1E3A8A] dark:text-[#93C5FD] font-semibold">
+                  <span>الأسعار والإجمالي</span>
+                  <span>يُحدّد عند تأكيد الطلب</span>
                 </div>
               </div>
 
               <div className="space-y-2">
                 <button
                   type="button"
-                  onClick={() => {
-                    setErrorMsg('');
-                    setStep('checkout');
-                  }}
-                  className="w-full h-11 px-5 bg-[#DC2626] text-white rounded-lg text-sm font-semibold hover:bg-[#B91C1C] transition-colors cursor-pointer"
+                  onClick={handleProceedToCheckout}
+                  className="w-full h-11 px-5 bg-[#DC2626] text-white rounded-lg text-sm font-bold hover:bg-[#B91C1C] transition-colors inline-flex items-center justify-center gap-2 cursor-pointer"
                 >
-                  {instantWhatsappUrl ? 'تأكيد الطلب وإرساله على واتساب' : 'إتمام وتأكيد الطلب'}
+                  {!isSignedIn && <Lock className="w-4 h-4 shrink-0" />}
+                  <span>
+                    {!isSignedIn
+                      ? 'تسجيل الدخول لإتمام الطلب'
+                      : instantWhatsappUrl
+                      ? 'تأكيد الطلب وإرساله على واتساب'
+                      : 'إتمام وتأكيد الطلب'}
+                  </span>
                 </button>
                 {instantWhatsappUrl && (
                   <a
@@ -616,7 +630,7 @@ export function CartDrawer({
                     className="w-full h-11 px-5 bg-[#15803D] text-white rounded-lg text-sm font-semibold hover:bg-[#166534] transition-colors flex items-center justify-center gap-2"
                   >
                     <MessageCircle className="w-4 h-4 shrink-0" />
-                    <span>طلب سريع مباشر عبر واتساب المبيعات</span>
+                    <span>طلب تسعير سريع عبر واتساب المبيعات</span>
                   </a>
                 )}
               </div>
@@ -717,15 +731,15 @@ export function CartDrawer({
               </div>
 
               <div className="p-3.5 rounded-lg bg-[#EFF6FF] dark:bg-[#132B52] border border-[#DBEAFE] dark:border-[#2B4C8C] text-xs text-[#1E3A8A] dark:text-[#BFDBFE]">
-                عند الضغط على تأكيد وإرسال، يتم حفظ الطلب في قاعدة البيانات وفتح واتساب المبيعات مباشرة بإجمالي الفاتورة.
+                عند الضغط على تأكيد وإرسال، يتم حفظ الطلب وإرسال الأصناف (بالقطعة أو الكرتونة) لواتساب المبيعات لتأكيد الأسعار والشحن.
               </div>
             </div>
 
             <div className="p-5 sm:p-6 border-t border-[#CBD5E1] dark:border-[#1E3A8A] bg-[#F8FAFC] dark:bg-[#0B1E3D] space-y-3 shrink-0">
               <div className="flex justify-between text-sm font-bold text-[#0F172A] dark:text-white">
-                <span>الإجمالي النهائي</span>
+                <span>إجمالي الأصناف المطلوبة</span>
                 <span className="font-mono tabular-nums text-[#1E3A8A] dark:text-[#93C5FD]">
-                  {formatPrice(total)}
+                  {resolvedItems.length} صنف ({totalUnitsCount} وحدة)
                 </span>
               </div>
               <div className="flex gap-3">
